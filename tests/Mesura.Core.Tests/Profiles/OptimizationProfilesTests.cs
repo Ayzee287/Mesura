@@ -126,12 +126,18 @@ public sealed class OptimizationProfilesTests
         {
             "cpu.core-parking-off", "power.cpu-epp-performance-ac", "power.cpu-ramp-up-fast-ac", "cpu.hybrid-prefer-performance-cores", "power.power-throttling-off",
             "memory.compression-off", "memory.keep-kernel-in-ram", "system.ntfs-8dot3-off", "system.ntfs-last-access-off", "power.nvme-stay-active-ac",
-            "power.sata-link-power-off-ac", "power.pcie-aspm-off", "power.usb-keep-awake", "power.disk-never-off", "gpu.amd-anti-lag-on", "input.pointer-precision-off",
+            "power.sata-link-power-off-ac", "power.pcie-aspm-off", "power.usb-keep-awake", "power.disk-never-off", "input.pointer-precision-off",
         })
         {
             Assert.Equal(EntryRole.Default, byId[id].Role);
             Assert.True(byId[id].SideEffects, $"{id} has a cost that must be shown");
         }
+
+        // F5-02 (owner decision D1): Anti-Lag stays an aggressive default entry of the target composition (the full levels), held back from the level this build ships.
+        var antiLag = OptimizationProfiles.Full.ById("maximum-performance")!.Entries.Single(e => e.OperationId == "gpu.amd-anti-lag-on");
+        Assert.Equal(EntryRole.Default, antiLag.Role);
+        Assert.True(antiLag.SideEffects);
+        Assert.DoesNotContain(Maximum.Entries, e => e.OperationId == "gpu.amd-anti-lag-on");
 
         // 0.9 (D054 item 3, replacing 2026-11-02's "optional = community-only stored value"): an entry may be optional for less-established evidence, an
         // intentional trade-off, a feature removed, or applicability that calls for a choice. Every optional entry says why it is optional, and its operation
@@ -178,7 +184,7 @@ public sealed class OptimizationProfilesTests
         Assert.Equal("nvme", nvme.When!.Disk);
         Assert.Equal("sata", Maximum.Entries.Single(e => e.OperationId == "power.sata-link-power-off-ac").When!.Disk);
         Assert.Equal("any", Maximum.Entries.Single(e => e.OperationId == "gpu.hardware-scheduling-on").When!.Gpu);
-        Assert.Equal("amd", Maximum.Entries.Single(e => e.OperationId == "gpu.amd-anti-lag-on").When!.Gpu);
+        Assert.Equal("amd", OptimizationProfiles.Full.ById("maximum-performance")!.Entries.Single(e => e.OperationId == "gpu.amd-anti-lag-on").When!.Gpu);   // the target level (D1)
     }
 
     [Fact]

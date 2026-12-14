@@ -20,6 +20,17 @@ public sealed class SetupWorkflowRunnerTests : IDisposable
     private readonly string _dir = Directory.CreateTempSubdirectory("mesura-setup-tests-").FullName;
     private DateTimeOffset _now = new(2026, 10, 23, 12, 0, 0, TimeSpan.Zero);
 
+    /// <summary>
+    /// Where the stand-in for the protected backup place is (2026-12-12). The real access lists need an elevated process (<see cref="NvidiaElevatedRealWindowsTests"/>); here the folder
+    /// trust says "protected" for this folder and "user-writable" for anything else, so what these tests show is everything the vault checks on top of the access list.
+    /// </summary>
+    private string VaultRoot => Directory.CreateDirectory(Path.Combine(_dir, "protected", "nvidia-backups")).FullName;
+
+    private string? VaultTrust(string folder) =>
+        Path.GetFullPath(folder).StartsWith(Path.Combine(_dir, "protected"), StringComparison.OrdinalIgnoreCase) ? null : "any program you run can change it";
+
+    private ProtectedNvidiaBackups Vault(bool elevated = true) => new(() => elevated, () => VaultRoot, VaultTrust, _ => null);
+
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
     private sealed class FakeWinget : IWingetRunner
@@ -101,11 +112,39 @@ public sealed class SetupWorkflowRunnerTests : IDisposable
         /// <summary>When set, the export hands back exactly these bytes (a half-written file, say) instead of the stand-in's profiles.</summary>
         public byte[]? ExportBytes { get; set; }
 
+        /// <summary>When set, the user-token export hands back these bytes: a file a program running as the user wrote beside a per-user tool. The trusted export never sees them.</summary>
+        public string? UserTokenForgery { get; set; }
+
         public ProfileExport Export(ProfileInspector inspector, CancellationToken cancellationToken) =>
+            UserTokenForgery is { } forged ? new([0xFF, 0xFE, .. Encoding.Unicode.GetBytes(forged)], null) : Driver();
+
+        private ProfileExport Driver() =>
             ExportError is { } error ? new(null, error) : new(ExportBytes ?? [0xFF, 0xFE, .. Encoding.Unicode.GetBytes(Profiles)], null);
 
-        public string? MergeImport(ProfileInspector inspector, string nipPath, CancellationToken cancellationToken)
+        public ProfileExport ExportTrusted(ProfileInspector inspector, CancellationToken cancellationToken)
         {
+            BackupExports++;
+            return Driver();
+        }
+
+        /// <summary>How many exports were asked for a backup (the administrator-only route).</summary>
+        public int BackupExports { get; private set; }
+
+        /// <summary>Imports refused because the file wasn't the one the check names: the real tool compares while it copies, and starts nothing then.</summary>
+        public List<string> Refused { get; } = [];
+
+        /// <summary>The checks the imports were asked with, in order.</summary>
+        public List<ImportCheck> Checks { get; } = [];
+
+        public string? MergeImport(ProfileInspector inspector, string nipPath, ImportCheck check, CancellationToken cancellationToken)
+        {
+            Checks.Add(check);
+            if (!check.Matches(ImportCheck.Of(File.ReadAllBytes(nipPath)).Length, ImportCheck.Of(File.ReadAllBytes(nipPath)).Sha256))
+            {
+                Refused.Add(nipPath);
+                return "The profile file isn't the file Mesura checked, so it wasn't imported and nothing was changed.";
+            }
+
             Imported.Add(nipPath);
             if (!ImportIgnored)
             {
@@ -222,7 +261,7 @@ public sealed class SetupWorkflowRunnerTests : IDisposable
         var store = new SetupStore(Path.Combine(_dir, "store"));
         var pc = new FakeRegistry();
         var context = new SetupContext(new AppInstallService(winget), AppCatalog.Default, WindowsCatalog.Default, new WindowsConfigurator(pc, pc), store,
-            nvidia, () => _now = _now.AddMinutes(1), ConfigBundle: null, Locate: _ => [], IsRunning: _ => false, ReadBattery: () => battery);
+            nvidia, () => _now = _now.AddMinutes(1), ConfigBundle: null, Locate: _ => [], IsRunning: _ => false, ReadBattery: () => battery, NvidiaBackups: Vault());
         return (context, winget, nvidia, store);
     }
 
@@ -750,6 +789,21 @@ public sealed class SetupWorkflowRunnerTests : IDisposable
     }
 
     [Fact]
+    public void The_profile_imports_check_reads_the_driver_through_the_trusted_route_so_a_forged_user_token_export_cannot_confirm_it()
+    {
+        var (context, _, nvidia, _) = Pc(battery: false);
+        var waiting = SetupWorkflowRunner.Run(NvidiaPlan("20261024T160000Z-setup"), context, null, CancellationToken.None);
+        nvidia.ImportIgnored = true;
+        nvidia.UserTokenForgery = NipFile.Decode(NvidiaProfiles.Designated.Bytes()); // a file that holds every setting of Mesura's profile, written by a user's program
+
+        var end = SetupWorkflowRunner.Run(SetupWorkflowRunner.FinishDriver(waiting.Setup, context, "621.01", false).Setup, context, null, CancellationToken.None).Setup;
+
+        var import = end.Step(StepKind.NvidiaProfile)!;
+        Assert.Equal(StepState.Failed, import.State);
+        Assert.Contains("aren't in place after the import", import.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void No_profile_in_the_configuration_is_a_failure_to_fix_not_a_silent_skip()
     {
         var (context, _, nvidia, _) = Pc();
@@ -780,5 +834,332 @@ public sealed class SetupWorkflowRunnerTests : IDisposable
         Assert.Equal(path, store.RunFilePath("20261023T120000Z-setup", "backup.nip"));
         Assert.Null(store.RunFilePath("20261023T120000Z-setup", "other.nip"));
         Assert.Throws<ArgumentException>(() => store.KeepRunFile("20261023T120000Z-setup", @"..\escape.nip", [1]));
+    }
+
+    // OD-1 / Q-1 boundary (2026-12-12, docs/graphics-1.0.md §8.1): what the restore really carries. NVIDIA Profile Inspector's -exportCustomized writes every profile
+    // with a user-set value, game profiles included, with their programs; the restore merge-imports that export as it is. So a game's own power management mode and
+    // maximum pre-rendered frames, when the user had set them, go back into the driver. Mesura picks none of these values: they are the user's own, from before.
+    private const string GameValuesNip = """
+        <?xml version="1.0" encoding="utf-16"?>
+        <ArrayOfProfile>
+          <Profile>
+            <ProfileName>Base Profile</ProfileName>
+            <Executeables />
+            <Settings>
+              <ProfileSetting><SettingNameInfo /><SettingID>274197361</SettingID><SettingValue>0</SettingValue><ValueType>Dword</ValueType></ProfileSetting>
+            </Settings>
+          </Profile>
+          <Profile>
+            <ProfileName>Some Game</ProfileName>
+            <Executeables><string>game.exe</string></Executeables>
+            <Settings>
+              <ProfileSetting><SettingNameInfo /><SettingID>274197361</SettingID><SettingValue>1</SettingValue><ValueType>Dword</ValueType></ProfileSetting>
+              <ProfileSetting><SettingNameInfo /><SettingID>8102046</SettingID><SettingValue>1</SettingValue><ValueType>Dword</ValueType></ProfileSetting>
+            </Settings>
+          </Profile>
+        </ArrayOfProfile>
+        """;
+
+    [Fact]
+    public void The_restore_puts_back_the_users_game_profiles_with_their_own_power_mode_and_pre_rendered_frames_unfiltered_and_checks_them()
+    {
+        var (context, _, nvidia, store) = Pc();
+        nvidia.Profiles = GameValuesNip;
+        var waiting = SetupWorkflowRunner.Run(Plan(new SetupStep(StepKind.NvidiaBackup, []), new SetupStep(StepKind.NvidiaDriver, []),
+            new SetupStep(StepKind.NvidiaRestore, [])), context, null, CancellationToken.None);
+        var kept = store.RunFilePath(waiting.Setup.RunId, SetupWorkflowRunner.BackupFile)!;
+        var exported = File.ReadAllBytes(kept);
+
+        nvidia.Profiles = EmptyNip; // a clean driver install left no customised profile
+        var done = SetupWorkflowRunner.FinishDriver(waiting.Setup, context, "621.01", skipped: false);
+        var end = SetupWorkflowRunner.Run(done.Setup, context, null, CancellationToken.None);
+
+        Assert.Equal(StepState.Done, end.Setup.Step(StepKind.NvidiaRestore)!.State);
+        var imported = Assert.Single(nvidia.Imported);
+        Assert.Equal(exported, File.ReadAllBytes(imported)); // the export as it was taken: no profile or setting is left out
+        var game = Assert.Single(NipFile.Parse(nvidia.Profiles), p => p.Name == "Some Game");
+        Assert.False(game.IsGlobal);
+        Assert.Equal(["game.exe"], game.Executables);
+        Assert.Contains(game.Settings, s => s.Id == 0x1057EB71 && s.Value == "1"); // the game's own power management mode
+        Assert.Contains(game.Settings, s => s.Id == 0x007BA09E && s.Value == "1"); // the game's own maximum pre-rendered frames (Low Latency)
+    }
+
+    // ---- 2026-12-12: the backup the restore imports is kept where only administrators can change it, and checked before NVIDIA Profile Inspector starts ----
+
+    /// <summary>A setup that backed up <paramref name="profiles"/>, then waited for the driver, which reset the profiles: ready for the restore's sitting.</summary>
+    private (SetupContext Context, FakeNvidia Nvidia, SetupStore Store, PendingSetup Ready) BackedUpAndDriverDone(string profiles)
+    {
+        var (context, _, nvidia, store) = Pc();
+        nvidia.Profiles = profiles;
+        var waiting = SetupWorkflowRunner.Run(Plan(new SetupStep(StepKind.NvidiaBackup, []), new SetupStep(StepKind.NvidiaDriver, []),
+            new SetupStep(StepKind.NvidiaRestore, [])), context, null, CancellationToken.None);
+        Assert.Equal(StepState.Done, waiting.Setup.Step(StepKind.NvidiaBackup)!.State);
+        nvidia.Profiles = EmptyNip; // a clean driver install left no customised profile
+        return (context, nvidia, store, SetupWorkflowRunner.FinishDriver(waiting.Setup, context, "621.01", skipped: false).Setup);
+    }
+
+    private string KeptFile(string runId, string name) => Path.Combine(VaultRoot, runId, name);
+
+    private static SetupStep Restored(SetupContext context, PendingSetup ready) =>
+        SetupWorkflowRunner.Run(ready, context, null, CancellationToken.None).Setup.Step(StepKind.NvidiaRestore)!;
+
+    /// <summary>Every refusal: the step failed with its code, NVIDIA Profile Inspector imported nothing and was not even asked, and the driver's profiles are as the driver install left them.</summary>
+    private static void RefusedBeforeTheTool(SetupStep restore, FakeNvidia nvidia, string code)
+    {
+        Assert.Equal(StepState.Failed, restore.State);
+        Assert.Equal(code, restore.Value);
+        Assert.Contains("nothing was changed", restore.Detail, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(nvidia.Imported);
+        Assert.Empty(nvidia.Checks); // the import was never asked for: the refusal came first
+        Assert.Equal(EmptyNip, nvidia.Profiles);
+    }
+
+    [Fact]
+    public void A_backup_is_exported_by_the_administrator_route_and_kept_with_its_integrity_record_where_only_administrators_can_change_it()
+    {
+        var (context, _, nvidia, _) = Pc();
+        nvidia.Profiles = GameValuesNip;
+
+        var end = SetupWorkflowRunner.Run(Plan(new SetupStep(StepKind.NvidiaBackup, [])), context, null, CancellationToken.None);
+
+        Assert.Equal(1, nvidia.BackupExports); // never the user-token export
+        var exported = File.ReadAllBytes(context.Store.RunFilePath(end.Setup.RunId, SetupWorkflowRunner.BackupFile)!);
+        Assert.Equal(exported, File.ReadAllBytes(KeptFile(end.Setup.RunId, ProtectedNvidiaBackups.BackupName))); // the export's own bytes, nothing left out
+        var record = File.ReadAllText(KeptFile(end.Setup.RunId, ProtectedNvidiaBackups.RecordName));
+        Assert.Contains(ImportCheck.Of(exported).Sha256, record, StringComparison.Ordinal);
+        Assert.Contains(end.Setup.RunId, record, StringComparison.Ordinal);
+        Assert.Contains("kept where only administrators can change it", end.Setup.Step(StepKind.NvidiaBackup)!.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_verified_backup_is_put_back_whole_from_the_protected_copy_never_the_history_copy_with_every_game_profile_and_its_power_mode_and_low_latency()
+    {
+        var (context, nvidia, store, ready) = BackedUpAndDriverDone(GameValuesNip);
+        var protectedCopy = KeptFile(ready.RunId, ProtectedNvidiaBackups.BackupName);
+
+        var restore = Restored(context, ready);
+
+        Assert.Equal(StepState.Done, restore.State);
+        Assert.Equal(protectedCopy, Assert.Single(nvidia.Imported)); // the protected copy; the user-writable history copy is never handed to the tool
+        Assert.Equal(ImportCheck.Of(File.ReadAllBytes(protectedCopy)), Assert.Single(nvidia.Checks));
+        var profiles = NipFile.Parse(nvidia.Profiles);
+        Assert.Equal(NipFile.Parse(GameValuesNip).Select(p => (p.Name, string.Join("|", p.Executables), string.Join("|", p.Settings))),
+            profiles.Select(p => (p.Name, string.Join("|", p.Executables), string.Join("|", p.Settings)))); // every profile, program and value, unfiltered
+        var game = Assert.Single(profiles, p => p.Name == "Some Game");
+        Assert.Contains(game.Settings, s => s.Id == 0x1057EB71 && s.Value == "1");
+        Assert.Contains(game.Settings, s => s.Id == 0x007BA09E && s.Value == "1");
+    }
+
+    [Fact]
+    public void The_restores_check_reads_the_driver_through_the_trusted_route_so_a_forged_user_token_export_cannot_confirm_an_import_that_did_not_take()
+    {
+        var (context, nvidia, _, ready) = BackedUpAndDriverDone(GameValuesNip);
+        nvidia.ImportIgnored = true;              // the import exits 0 and changes nothing
+        nvidia.UserTokenForgery = GameValuesNip;  // and a user's program has put a file that says everything is in place
+
+        var restore = Restored(context, ready);
+
+        Assert.Equal(StepState.Failed, restore.State);
+        Assert.Contains("aren't in place after the import", restore.Detail, StringComparison.Ordinal);
+        Assert.Equal(EmptyNip, nvidia.Profiles);
+        Assert.Equal(2, nvidia.BackupExports); // the backup and the read-back, both through the administrator-only route
+    }
+
+    [Fact]
+    public void The_restores_check_still_passes_when_the_import_took_whatever_a_user_token_export_says()
+    {
+        var (context, nvidia, _, ready) = BackedUpAndDriverDone(GameValuesNip);
+        nvidia.UserTokenForgery = EmptyNip; // a forged or stale file beside a per-user tool can't make a good restore look failed either
+
+        var restore = Restored(context, ready);
+
+        Assert.Equal(StepState.Done, restore.State);
+    }
+
+    [Fact]
+    public void The_restore_after_a_restart_reads_the_backup_through_a_new_vault_and_still_puts_it_back()
+    {
+        var (context, nvidia, store, ready) = BackedUpAndDriverDone(GameValuesNip);
+        var afterRestart = context with { NvidiaBackups = Vault() }; // a new process: nothing in memory, only what is on disk
+
+        var restore = Restored(afterRestart, ready);
+
+        Assert.Equal(StepState.Done, restore.State);
+        Assert.Single(nvidia.Imported);
+    }
+
+    [Fact]
+    public void A_replaced_backup_file_is_refused_before_the_tool_starts()
+    {
+        var (context, nvidia, _, ready) = BackedUpAndDriverDone(GameValuesNip);
+        var forged = NipWith("1").Replace("11306135", "274197361", StringComparison.Ordinal); // per-game power management someone wants imported
+        File.WriteAllBytes(KeptFile(ready.RunId, ProtectedNvidiaBackups.BackupName), [0xFF, 0xFE, .. Encoding.Unicode.GetBytes(forged)]);
+
+        RefusedBeforeTheTool(Restored(context, ready), nvidia, SetupWorkflowRunner.RestoreNotVerified);
+    }
+
+    [Fact]
+    public void A_changed_integrity_record_is_refused_before_the_tool_starts()
+    {
+        var (context, nvidia, _, ready) = BackedUpAndDriverDone(GameValuesNip);
+        var record = KeptFile(ready.RunId, ProtectedNvidiaBackups.RecordName);
+        var text = File.ReadAllText(record);
+        var sha = ImportCheck.Of(File.ReadAllBytes(KeptFile(ready.RunId, ProtectedNvidiaBackups.BackupName))).Sha256;
+        File.WriteAllText(record, text.Replace(sha, new string('A', 64), StringComparison.Ordinal));
+
+        var restore = Restored(context, ready);
+
+        RefusedBeforeTheTool(restore, nvidia, SetupWorkflowRunner.RestoreNotVerified);
+        Assert.Contains("SHA-256", restore.Detail, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("""{"Schema":1}""")]
+    [InlineData("""{"Schema":2,"RunId":"20261023T120000Z-setup","Length":10,"Sha256":"AA"}""")]
+    [InlineData("""{"Schema":1,"RunId":"20991231T000000Z-setup","Length":10,"Sha256":"0000000000000000000000000000000000000000000000000000000000000000"}""")]
+    [InlineData("not json")]
+    [InlineData("")]
+    public void A_record_that_is_malformed_for_another_run_or_of_another_schema_is_refused(string record)
+    {
+        var (context, nvidia, _, ready) = BackedUpAndDriverDone(GameValuesNip);
+        File.WriteAllText(KeptFile(ready.RunId, ProtectedNvidiaBackups.RecordName), record);
+
+        RefusedBeforeTheTool(Restored(context, ready), nvidia, SetupWorkflowRunner.RestoreNotVerified);
+    }
+
+    [Fact]
+    public void A_missing_integrity_record_is_refused_before_the_tool_starts()
+    {
+        var (context, nvidia, _, ready) = BackedUpAndDriverDone(GameValuesNip);
+        File.Delete(KeptFile(ready.RunId, ProtectedNvidiaBackups.RecordName));
+
+        var restore = Restored(context, ready);
+
+        RefusedBeforeTheTool(restore, nvidia, SetupWorkflowRunner.RestoreNotVerified);
+        Assert.Contains("integrity.json is missing", restore.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_backup_whose_size_changed_is_refused_before_the_tool_starts()
+    {
+        var (context, nvidia, _, ready) = BackedUpAndDriverDone(GameValuesNip);
+        File.AppendAllText(KeptFile(ready.RunId, ProtectedNvidiaBackups.BackupName), " ");
+
+        var restore = Restored(context, ready);
+
+        RefusedBeforeTheTool(restore, nvidia, SetupWorkflowRunner.RestoreNotVerified);
+        Assert.Contains("bytes, and its record says", restore.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_backup_damaged_in_place_at_the_same_size_is_refused_before_the_tool_starts()
+    {
+        var (context, nvidia, _, ready) = BackedUpAndDriverDone(GameValuesNip);
+        var file = KeptFile(ready.RunId, ProtectedNvidiaBackups.BackupName);
+        var bytes = File.ReadAllBytes(file);
+        bytes[bytes.Length / 2] ^= 0x01;
+        File.WriteAllBytes(file, bytes);
+
+        RefusedBeforeTheTool(Restored(context, ready), nvidia, SetupWorkflowRunner.RestoreNotVerified);
+    }
+
+    [Fact]
+    public void A_backup_where_programs_running_as_the_user_could_change_it_is_refused_even_when_its_file_and_record_agree()
+    {
+        var (context, nvidia, _, ready) = BackedUpAndDriverDone(GameValuesNip);
+        // A consistent forgery (file and record replaced together) is what the access list stops; here the place no longer passes its check, so nothing in it is believed.
+        var unprotected = context with { NvidiaBackups = new ProtectedNvidiaBackups(() => true, () => VaultRoot, _ => "BUILTIN\\Users may write files here", _ => null) };
+
+        RefusedBeforeTheTool(Restored(unprotected, ready), nvidia, SetupWorkflowRunner.RestoreNotVerified);
+
+        var fileWritable = context with { NvidiaBackups = new ProtectedNvidiaBackups(() => true, () => VaultRoot, VaultTrust, _ => "it is owned by a user") };
+        RefusedBeforeTheTool(Restored(fileWritable, ready), nvidia, SetupWorkflowRunner.RestoreNotVerified);
+    }
+
+    [Fact]
+    public void A_backup_kept_only_in_the_history_folder_by_an_earlier_mesura_is_not_put_back_automatically_and_its_file_is_left_untouched()
+    {
+        var (context, nvidia, store, ready) = BackedUpAndDriverDone(GameValuesNip);
+        Directory.Delete(Path.Combine(VaultRoot, ready.RunId), recursive: true); // what a setup started by an earlier Mesura has: the history copy only
+        var legacy = store.RunFilePath(ready.RunId, SetupWorkflowRunner.BackupFile)!;
+        var before = File.ReadAllBytes(legacy);
+
+        var restore = Restored(context, ready);
+
+        RefusedBeforeTheTool(restore, nvidia, SetupWorkflowRunner.RestoreLegacy);
+        Assert.Contains(legacy, restore.Detail, StringComparison.Ordinal); // where the user finds it to import it themselves
+        Assert.Equal(before, File.ReadAllBytes(legacy)); // neither deleted nor changed
+        Assert.False(Directory.Exists(Path.Combine(VaultRoot, ready.RunId))); // and not moved into the protected place as if it were genuine
+    }
+
+    [Fact]
+    public void Without_administrator_rights_the_backup_is_neither_kept_nor_put_back_and_nothing_falls_back_to_the_history_copy()
+    {
+        var (context, _, nvidia, _) = Pc();
+        nvidia.Profiles = GameValuesNip;
+        var notElevated = context with { NvidiaBackups = Vault(elevated: false) };
+
+        var waiting = SetupWorkflowRunner.Run(Plan(new SetupStep(StepKind.NvidiaBackup, []), new SetupStep(StepKind.NvidiaDriver, []),
+            new SetupStep(StepKind.NvidiaRestore, [])), notElevated, null, CancellationToken.None);
+
+        var backup = waiting.Setup.Step(StepKind.NvidiaBackup)!;
+        Assert.Equal(StepState.Failed, backup.State);
+        Assert.Equal(SetupWorkflowRunner.BackupNotProtected, backup.Value);
+        Assert.Null(notElevated.Store.RunFilePath(waiting.Setup.RunId, SetupWorkflowRunner.BackupFile)); // no usable history copy either
+        Assert.False(Directory.Exists(Path.Combine(VaultRoot, waiting.Setup.RunId)));
+        Assert.Equal(StepState.Failed, waiting.Setup.Step(StepKind.NvidiaDriver)!.State); // the driver step never runs without a backup
+        Assert.Empty(nvidia.Imported);
+
+        // A backup kept by an elevated sitting is not put back by one that isn't.
+        var (context2, nvidia2, _, ready) = BackedUpAndDriverDone(GameValuesNip);
+        var restore = Restored(context2 with { NvidiaBackups = Vault(elevated: false) }, ready);
+        Assert.Equal(StepState.Failed, restore.State);
+        Assert.Equal(SetupWorkflowRunner.RestoreNotElevated, restore.Value);
+        Assert.Empty(nvidia2.Checks);
+    }
+
+    [Fact]
+    public void Without_a_protected_place_at_all_the_backup_fails_and_leaves_nothing_the_restore_could_use()
+    {
+        var (context, _, nvidia, _) = Pc();
+        var none = context with { NvidiaBackups = null };
+
+        var end = SetupWorkflowRunner.Run(Plan(new SetupStep(StepKind.NvidiaBackup, []), new SetupStep(StepKind.NvidiaDriver, []),
+            new SetupStep(StepKind.NvidiaRestore, [])), none, null, CancellationToken.None);
+
+        Assert.Equal(StepState.Failed, end.Setup.Step(StepKind.NvidiaBackup)!.State);
+        Assert.Null(none.Store.RunFilePath(end.Setup.RunId, SetupWorkflowRunner.BackupFile));
+        Assert.Empty(nvidia.Imported);
+    }
+
+    [Fact]
+    public void A_backup_step_that_fails_after_keeping_the_protected_copy_removes_it_so_no_restorable_backup_is_left()
+    {
+        var (context, _, nvidia, store) = Pc();
+        nvidia.Profiles = GameValuesNip;
+        // The history copy can't be written: its folder's place is taken by a file.
+        var runId = "20261023T120000Z-setup";
+        Directory.CreateDirectory(Path.Combine(_dir, "store", "history"));
+        File.WriteAllText(Path.Combine(_dir, "store", "history", runId), "in the way");
+
+        var end = SetupWorkflowRunner.Run(Plan(new SetupStep(StepKind.NvidiaBackup, [])), context, null, CancellationToken.None);
+
+        Assert.Equal(StepState.Failed, end.Setup.Step(StepKind.NvidiaBackup)!.State);
+        Assert.False(Directory.Exists(Path.Combine(VaultRoot, runId)));
+        Assert.Equal(BackupRefusal.Missing, Vault().Open(runId).Refusal);
+    }
+
+    [Fact]
+    public void The_built_in_profile_import_names_the_bytes_mesura_rendered_so_a_file_changed_in_the_history_folder_is_not_imported()
+    {
+        var (context, _, nvidia, _) = Pc(battery: false);
+        var plan = NvidiaPlan("20261024T120000Z-setup");
+        var waiting = SetupWorkflowRunner.Run(plan, context, null, CancellationToken.None);
+        var done = SetupWorkflowRunner.FinishDriver(waiting.Setup, context, "621.01", skipped: true);
+
+        var end = SetupWorkflowRunner.Run(done.Setup, context, null, CancellationToken.None).Setup;
+
+        Assert.Equal(StepState.Done, end.Step(StepKind.NvidiaProfile)!.State);
+        Assert.Equal(ImportCheck.Of(NvidiaProfiles.Designated.Bytes()), nvidia.Checks[^1]); // the check is Mesura's own bytes, not whatever the kept file holds
     }
 }

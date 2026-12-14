@@ -63,6 +63,9 @@ public sealed partial class LocalizationTests
     [InlineData(PlanReason.AdapterDriver)]
     [InlineData(PlanReason.GpuNone)]
     [InlineData(PlanReason.GpuDriver)]
+    [InlineData(PlanReason.GpuRoleNotGaming)]
+    [InlineData(PlanReason.GpuRoleUnknown)]
+    [InlineData(PlanReason.GpuLevelUnreadable)]
     public void Every_reason_for_a_setting_that_is_not_here_has_words_in_both_languages(string code)
     {
         // The words are looked up by a key built from the code, which the "every key the app names" test cannot see.
@@ -179,7 +182,9 @@ public sealed partial class LocalizationTests
         var texts = doc.RootElement.GetProperty("profiles");
         var groups = texts.GetProperty("groups");
         var reasons = texts.GetProperty("reasons");
-        var profiles = OptimizationProfiles.Default;
+
+        // 1.0 P6: with the entries the build holds back (the Graphics entries until their hardware check), which need their Russian reason as much as the released ones.
+        var profiles = OptimizationProfiles.Full;
 
         foreach (var group in profiles.Groups)
         {
@@ -356,6 +361,28 @@ public sealed partial class LocalizationTests
 
     [GeneratedRegex(@"Loc\.(?<kind>Get|Format|Plural)\(""(?<key>[A-Za-z0-9_.\-]+)""|\{l:T (?<key>[A-Za-z0-9_.\-]+)\}")]
     private static partial Regex UsedKey();
+
+    [Fact]
+    public void The_f0_drift_lock_and_experimental_texts_exist_in_both_languages_for_every_state_and_condition()
+    {
+        // 1.0 F0: these keys are built from enum values and condition codes, so the used-key scan can't see them.
+        var keys = Enum.GetNames<DriftState>().Select(s => $"Drift.{s}")
+            .Concat(new[] { ChangeDrift.ConditionSingleDisplay, ChangeDrift.ConditionOnGamingGpu, ChangeDrift.ConditionVrrActive, ChangeDrift.ConditionHighestRefresh, ChangeDrift.ConditionLimitMatches }
+                .Select(c => $"Drift.Condition.{c}"))
+            .Concat(["Drift.ConditionsUnread", "Drift.Note", "Drift.Failed", "Activity.CheckNow", "Activity.CheckNowHint", "Common.WriteBusy", "Experimental.Notice", "Experimental.Short",
+                "Graphics.Validation.Line", "Graphics.Token.DefaultOn", "Reason.TokenDefaultUnknown"])
+            .Concat(Enum.GetNames<DriverEvidence>().Where(e => e is not (nameof(DriverEvidence.NotApplicable) or nameof(DriverEvidence.Changed))).Select(e => $"Drift.Driver.{e}"));
+        foreach (var language in new[] { "en", "ru" })
+        {
+            var strings = Strings(language);
+            Assert.All(keys, k => Assert.False(string.IsNullOrWhiteSpace(strings.GetValueOrDefault(k)), $"{language}: {k}"));
+        }
+
+        Assert.Contains("{0}", Strings("en")["Drift.ConditionsChanged"], StringComparison.Ordinal);
+        Assert.Contains("{0}", Strings("en")["Experimental.Notice"], StringComparison.Ordinal);
+        Assert.Contains("{1}", Strings("ru")["Drift.LikelyReset"], StringComparison.Ordinal); // both driver versions, in both languages
+        Assert.Contains("{0}", Strings("ru")["Drift.Driver.Unchanged"], StringComparison.Ordinal);
+    }
 
     [GeneratedRegex(@"\{(\d+)\}")]
     private static partial Regex Placeholder();

@@ -47,7 +47,7 @@ public static class CatalogFiles
     /// </param>
     public static LoadedCatalog<WindowsCatalog> Windows(bool elevated = false)
     {
-        return IgnoreEditedWhenElevated(Load(WindowsCatalog.FileName, WindowsCatalog.Default, WindowsCatalog.Parse, DefaultFolders, WindowsCatalog.CurrentSchema), WindowsCatalog.Default, elevated);
+        return IgnoreEditedWhenElevated(Load(WindowsCatalog.FileName, WindowsCatalog.Default, WindowsCatalog.Parse, DefaultFolders, WindowsCatalog.OldestUsableSchema), WindowsCatalog.Default, elevated);
     }
 
     private static IEnumerable<string> DefaultFolders => [SharedFolder];
@@ -92,7 +92,7 @@ public static class CatalogFiles
         ArgumentNullException.ThrowIfNull(loaded);
         return loaded.SetAside is not { } path ? "" :
             loaded.IgnoredWhileElevated ? $"Your edited {file} ({path}) isn't used while Mesura runs as administrator, because any program you run could have changed it. Mesura uses its built-in catalog. Run without administrator rights to use your copy." :
-            $"Your edited {file} ({path}) was made by an older Mesura, so this version doesn't use it: it uses its built-in catalog, which has the 2026-10 catalog audit. To edit the catalog again, delete or rename that copy and copy the catalog again (Settings > Catalogs > Copy to edit).";
+            $"Your edited {file} ({path}) was made by an older Mesura, so this version doesn't use it: it uses its built-in catalog, whose definitions that copy predates. To edit the catalog again, delete or rename that copy and copy the catalog again (Settings > Catalogs > Copy to edit).";
     }
 
     /// <summary>Loads the first copy of <paramref name="fileName"/> found in <paramref name="folders"/>, else the built-in one.</summary>

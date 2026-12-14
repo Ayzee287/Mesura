@@ -17,7 +17,8 @@ $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $Out = [IO.Path]::GetFullPath($Out)
 foreach ($kept in 'current', 'previous') { if ($Out.StartsWith((Join-Path $repo "artifacts\$kept"), [StringComparison]::OrdinalIgnoreCase)) { throw "artifacts\$kept holds published builds: use another folder (artifacts\sandbox is fine)." } }
-$version = ([xml](Get-Content (Join-Path $repo 'Directory.Build.props'))).Project.PropertyGroup.Version
+# The first PropertyGroup's Version (Directory.Build.props has a second, conditional group since 1.0.0).
+$version = @(([xml](Get-Content (Join-Path $repo 'Directory.Build.props'))).Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ })[0]
 if (-not $NewerVersion) { $p = $version.Split('.'); $NewerVersion = "$($p[0]).$($p[1]).$([int]$p[2] + 5)" }
 $a = Join-Path $Out 'a'; $b = Join-Path $Out 'b'
 foreach ($d in $a, $b) { if (Test-Path $d) { Remove-Item -Recurse -Force $d }; New-Item -ItemType Directory -Force $d | Out-Null }

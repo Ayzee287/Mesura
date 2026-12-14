@@ -9,7 +9,7 @@
        package run again over the installed one (major upgrade), so the Windows Installer's transaction is the rollback. What the package
        carries is the program only: user data (%LOCALAPPDATA%\Mesura of each user: settings, history, profiles, logs, staged updates) is
        never part of it, and neither an upgrade nor an uninstall of either kind touches it. No shared data folder exists or is created. -->
-  <Package Name="!(loc.ProductName)" Manufacturer="Mesura" Version="$(MsiProductVersion)" UpgradeCode="6C1F6D1E-5B0A-4C54-9E2F-3A7D0B8E41A9"
+  <Package Name="!(loc.ProductName)" Manufacturer="Mesura" Version="$(MsiProductVersion)" ProductCode="$(ProductCode)" UpgradeCode="6C1F6D1E-5B0A-4C54-9E2F-3A7D0B8E41A9"
            Language="!(loc.LanguageId)" Scope="perUserOrMachine" InstallerVersion="500" Compressed="yes">
 
     <SummaryInformation Description="!(loc.Description)" Manufacturer="Mesura" />

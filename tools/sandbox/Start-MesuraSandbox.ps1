@@ -7,6 +7,8 @@
 #   installer-moves   per-user and all-users installs, update, uninstall and the move between them (docs/hardware-test-plan-0.5.md A2, A4, A5)
 #   installer-wizard  what the real wizard shows when Mesura is already installed for the other scope (pages read with UI Automation, screenshots, cancelled)
 #   nvpi-elevated     an elevated Mesura and NVIDIA Profile Inspector in a per-user winget folder: real access lists, the unelevated shell token, a genuine release verified and staged (needs the "tests" and "nvpi-sample" folders beside the packages)
+#   stable-upgrade    1.0.0 Stable over 1.0.0-rc1 and over 0.9.0, its Russian transform, and the installed Release build ignoring MESURA_EXPERIMENTAL (packages: a = 0.9.0, b = Stable, c = 1.0.0-rc1)
+#   rc-msi            the 1.0 release candidate's one installer for English and Russian, uninstall and reinstall, the wizard in both languages, and the update 0.9.0 -> candidate (packages: a = 0.9.0, b = the candidate)
 #   stable-ops        the e2e scripts for real Windows in one go: install lifecycle with a failed update, all-users install/update/uninstall, per-user and machine-wide operations, power plans
 #   update            the update from one real build to the next with real packages (artifacts\sandbox-update: a\ = 0.5.5, b\ = 0.6.0): installer lifecycle with a failed update, then what the user keeps (data byte for byte, history readable and revertible by the newer build, downgrade refused)
 #   update-flow       the app's own update flow through the window between two real builds with a signed local manifest: happy, tampered, corrupt, offline, rollback (toolse2e-update.ps1 -Staged; the staged folders come from toolse2e-update-stage.ps1)
@@ -27,7 +29,7 @@
 # What is shared with the host: this repository's tools folder and the packages folder, both READ ONLY; the results folder, writable. Networking is on (the DSCP scenario and winget
 # need it). The sandbox has no GPU: nothing about NVIDIA or AMD can be tested in it, and its network adapter is virtual, so adapter-tuning writes are NOT covered either.
 param(
-  [Parameter(Mandatory = $true)][ValidateSet('installer-moves', 'installer-wizard', 'nvpi-elevated', 'stable-ops', 'update', 'update-flow', 'verify-kit', 'profile-cycle', 'field', 'bonus-cursors', 'discord-vencord', 'config-undo-ui', 'admin-start', 'profiles', 'power-plans', 'dscp', 'nvcleanstall-ui', 'nvcleanstall-automate', 'shell')][string]$Scenario,
+  [Parameter(Mandatory = $true)][ValidateSet('installer-moves', 'installer-wizard', 'nvpi-elevated', 'rc-msi', 'stable-upgrade', 'stable-ops', 'update', 'update-flow', 'verify-kit', 'profile-cycle', 'field', 'bonus-cursors', 'discord-vencord', 'config-undo-ui', 'admin-start', 'profiles', 'power-plans', 'dscp', 'nvcleanstall-ui', 'nvcleanstall-automate', 'shell')][string]$Scenario,
   [Parameter(Mandatory = $true)][string]$Packages,
   [string]$Out = ''
 )

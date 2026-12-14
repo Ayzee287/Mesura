@@ -1,4 +1,4 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -74,6 +74,8 @@ public partial class MainWindow : Window
         LightField.Attach(this);
         ApplyAccessState();
         Loc.Instance.LanguageChanged += ApplyAccessState;
+        ApplyExperimentalNotice();
+        Loc.Instance.LanguageChanged += ApplyExperimentalNotice;
         Loaded += (_, _) => OnWindowSizeChanged(this, null!);
 
         services.Log("Mesura ready. Everything previews before it changes anything; nothing is sent anywhere.");
@@ -95,9 +97,10 @@ public partial class MainWindow : Window
         AllSettingsPage.DataContext = new AllSettingsViewModel(services, _windows, () => ShowPage(OptimizePage), OpenActivity);
         DebloatPage.DataContext = new DebloatViewModel(services, _windows, OpenActivity);
         FirmwarePage.DataContext = new FirmwareViewModel(services);
+        GraphicsPage.DataContext = new GraphicsViewModel(services, _windows, OpenActivity);
         var configurations = new ConfigurationsViewModel(services, OpenActivity);
         configurations.SavedChanged += _apps.RefreshSaved;
-        BackupsPage.DataContext = new BackupsViewModel(services, new ProfilesViewModel(services, OpenActivity), configurations);
+        BackupsPage.DataContext = new BackupsViewModel(services, new ProfilesViewModel(services, OpenActivity, _windows), configurations);
         ActivityPage.DataContext = _activity;
         ActivationPage.DataContext = new ActivationViewModel(services);
         SystemInfoPage.DataContext = new SystemInfoViewModel(services);
@@ -121,6 +124,27 @@ public partial class MainWindow : Window
     /// Once per start (0.8): runs that never finished become interrupted records, and when one left changes in place Activity opens on it and says
     /// so, with Undo beside it. Nothing else changes the PC while this reads it.
     /// </summary>
+    /// <summary>
+    /// 1.0 F0 (F7-03): while any experimental switch is on (MESURA_EXPERIMENTAL, read once at start like every other use of it), a notice names exactly which, in the user's language. It
+    /// says nothing about whether the work they make reachable is validated: the switches don't change that, and the settings' own validation lines say how far each is.
+    /// </summary>
+    private void ApplyExperimentalNotice()
+    {
+        var on = Mesura.Core.Support.Experimental.Active();
+        if (on.Count == 0)
+        {
+            ExperimentalNotice.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        // One line that names the switches and says they aren't validated; the full statement is its accessible name and tooltip.
+        var text = Loc.Format("Experimental.Notice", string.Join(", ", on));
+        ExperimentalText.Text = Loc.Format("Experimental.Short", string.Join(", ", on));
+        System.Windows.Automation.AutomationProperties.SetName(ExperimentalNotice, text);
+        ExperimentalNotice.ToolTip = text;
+        ExperimentalNotice.Visibility = Visibility.Visible;
+    }
+
     private async System.Threading.Tasks.Task RecoverAsync()
     {
         if (_recoveryDone)
@@ -155,7 +179,16 @@ public partial class MainWindow : Window
         {
             OpenActivity(first.Record!.Id);
             var found = report.WithChanges.Sum(r => r.Findings.InPlace + r.Findings.Other);
-            _activity.Result.Show(Tone.Warn, Loc.Get("Recovery.Title"), Loc.Plural("Recovery.Found", found), technical: technical);
+
+            // 1.0 F3 (F3-05 corrective): a GPU change kept for Undo although its switch reads as before is never counted among the changes "still holding the value the run wrote".
+            var kept = Mesura.Core.Setup.InterruptedChanges.Of(report.WithChanges.Select(r => r.Record!));
+            var text = kept.Shape switch
+            {
+                Mesura.Core.Setup.InterruptedShape.LeftForUndoOnly => Loc.Get("Recovery.LeftForUndoOnly"),
+                Mesura.Core.Setup.InterruptedShape.Mixed => Loc.Plural("Recovery.Found", Math.Max(1, found - kept.LeftForUndo)) + "\n" + Loc.Get("Recovery.LeftForUndo"),
+                _ => Loc.Plural("Recovery.Found", found),
+            };
+            _activity.Result.Show(Tone.Warn, Loc.Get("Recovery.Title"), text, technical: technical);
         }
         else if (report.Problems.Count > 0)
         {
@@ -182,6 +215,7 @@ public partial class MainWindow : Window
             _ when sender == NavTweaks => AllSettingsPage,
             _ when sender == NavDebloat => DebloatPage,
             _ when sender == NavFirmware => FirmwarePage,
+            _ when sender == NavGraphics => GraphicsPage,
             _ when sender == NavApps => AppsPage,
             _ when sender == NavBackups => BackupsPage,
             _ when sender == NavActivation => ActivationPage,
@@ -217,7 +251,7 @@ public partial class MainWindow : Window
         _current = page;
         BackButton.Visibility = _history.Count > 0 || page.DataContext is IPageBack ? Visibility.Visible : Visibility.Collapsed;
         var changed = page.Visibility != Visibility.Visible;
-        foreach (var child in new UserControl[] { WelcomePage, OptimizePage, AllSettingsPage, DebloatPage, FirmwarePage, AppsPage, BackupsPage, ActivationPage, SystemInfoPage, ActivityPage, SettingsPage })
+        foreach (var child in new UserControl[] { WelcomePage, OptimizePage, AllSettingsPage, DebloatPage, FirmwarePage, GraphicsPage, AppsPage, BackupsPage, ActivationPage, SystemInfoPage, ActivityPage, SettingsPage })
         {
             if (child != page && child.Visibility == Visibility.Visible)
             {
@@ -237,6 +271,7 @@ public partial class MainWindow : Window
             : page == AllSettingsPage ? NavTweaks
             : page == DebloatPage ? NavDebloat
             : page == FirmwarePage ? NavFirmware
+            : page == GraphicsPage ? NavGraphics
             : page == AppsPage ? NavApps
             : page == BackupsPage ? NavBackups
             : page == ActivationPage ? NavActivation
@@ -246,7 +281,7 @@ public partial class MainWindow : Window
             : null;
         // The dock's entries are kept in step by hand: the ones in the "more" menu are not in the visual tree until it opens, so the
         // group's own mutual exclusion cannot reach them.
-        foreach (var item in new[] { NavOptimize, NavTweaks, NavDebloat, NavFirmware, NavApps, NavActivation, NavSystem, NavActivity, NavBackups, NavSettings })
+        foreach (var item in new[] { NavOptimize, NavTweaks, NavDebloat, NavFirmware, NavGraphics, NavApps, NavActivation, NavSystem, NavActivity, NavBackups, NavSettings })
         {
             var want = item == nav;
             if (item.IsChecked != want)

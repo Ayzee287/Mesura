@@ -46,7 +46,7 @@ net user mesuraprobe /delete | Out-Null
 Remove-Item Env:\MESURA_PROBE_PASSWORD
 $ErrorActionPreference = $old
 Info 'real-Windows tests' $out
-Check 'the real-Windows tests passed, none skipped' (($out -match 'Failed: 0') -and ($out -match 'Skipped: 0') -and ($out -match 'Total: 5'))
+Check 'the real-Windows tests passed, none skipped' (($out -match 'Failed: 0') -and ($out -match 'Skipped: 0') -and ($out -match 'Total: 6'))
 
 # the updater's own protected folder, made for real (owner, access list, folder trust)
 $upd = 'C:\Host\packages\tests-updating\Mesura.Updating.Tests.exe'

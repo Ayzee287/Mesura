@@ -122,6 +122,11 @@ internal static class SetupOutput
                 notes.Add(e.Operation.Limitations);
             }
 
+            if (Mesura.Core.GpuControl.GraphicsValidation.Sentence(e.Operation.Id) is { } validation)
+            {
+                notes.Add(validation); // 1.0 F0 (F0-04): from the validation table, never from the catalog text
+            }
+
             if (notes.Count > 0)
             {
                 Console.WriteLine($"  {"",-15}   Note: {string.Join("; ", notes)}");

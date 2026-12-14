@@ -87,7 +87,10 @@
         { "op": "network.preset-intel-wifi", "group": "network", "when": { "network": "wifi" }, "sideEffects": true },
         { "op": "network.preset-realtek-wifi", "group": "network", "when": { "network": "wifi" }, "sideEffects": true },
         { "op": "gaming.game-mode-on", "group": "gaming" },
-        { "op": "input.accessibility-shortcuts-off", "group": "gaming" }
+        { "op": "input.accessibility-shortcuts-off", "group": "gaming" },
+
+        // 1.0 P6 (research 07-I, policy 11): Reference's one Graphics entry. Held back with its operation until HW-W1 (OD-5), when its stored value becomes verified.
+        { "op": "display.windowed-optimizations-on", "group": "gpu", "sideEffects": true }
       ]
     },
     {
@@ -183,6 +186,18 @@
         { "op": "memory.keep-kernel-in-ram", "group": "memory", "sideEffects": true },
 
         { "op": "gpu.amd-anti-lag-on", "group": "gpu", "when": { "gpu": "amd" }, "sideEffects": true },
+
+        // 1.0 P6 (research 07-I, policy 11, OD-1, OD-6): Maximum's Graphics entries, each held back with its operation until its maker's hardware procedure passes (OD-5,
+        // GraphicsValidation). The variable-refresh set is planned only where its display conditions hold (the operations' own requirements, checked again at the write).
+        { "op": "gpu.amd-freesync-on", "group": "gpu", "when": { "gpu": "amd" }, "sideEffects": true },
+        { "op": "gpu.amd-sam-on", "group": "gpu", "when": { "gpu": "amd" }, "sideEffects": true },
+        { "op": "gpu.amd-frtc-vrr-cap", "group": "gpu", "when": { "gpu": "amd" }, "sideEffects": true },
+        { "op": "gpu.nvidia-power-max", "group": "gpu", "when": { "gpu": "nvidia" }, "sideEffects": true },
+        { "op": "gpu.nvidia-low-latency-on", "group": "gpu", "when": { "gpu": "nvidia" }, "sideEffects": true },
+        { "op": "gpu.nvidia-shader-cache-unlimited", "group": "gpu", "when": { "gpu": "nvidia" }, "sideEffects": true },
+        { "op": "gpu.nvidia-vrr-set", "group": "gpu", "when": { "gpu": "nvidia" }, "sideEffects": true },
+        { "op": "display.windowed-optimizations-on", "group": "gpu", "sideEffects": true },
+        { "op": "display.windows-vrr-on", "group": "gpu", "sideEffects": true },
         { "op": "gpu.hardware-scheduling-on", "group": "gpu", "role": "optional", "when": { "gpu": "any" }, "sideEffects": true },
 
         { "op": "system.ntfs-last-access-off", "group": "storage", "sideEffects": true },
@@ -255,6 +270,15 @@
     "memory.keep-kernel-in-ram": "Kernel and driver code stays in memory instead of being paged out to disk.",
 
     "gpu.amd-anti-lag-on": "Turns on the original Radeon Anti-Lag (level 0) on a Radeon card that offers it; the driver turns Chill off while it is on, and Mesura puts Chill back on undo. No gain is claimed.",
+    "gpu.amd-freesync-on": "Turns FreeSync on for the one display the Radeon games run on drives, where the driver says the display supports it. No gain is claimed.",
+    "gpu.amd-sam-on": "Turns on the Radeon driver's SmartAccess Memory where the firmware's Resizable BAR is ready; a restart request is reported as such. No gain is claimed.",
+    "gpu.amd-frtc-vrr-cap": "With FreeSync already on for your one display, caps frames just below its refresh rate so they stay inside the variable-refresh range; Anti-Lag keeps priority. No gain is claimed.",
+    "gpu.nvidia-power-max": "Keeps the NVIDIA card's clocks up in 3D (Prefer maximum performance in the global profile), at the cost of power, heat and, on a laptop, battery. No gain is claimed.",
+    "gpu.nvidia-low-latency-on": "Lets the processor queue at most one frame ahead (Low Latency On in the global profile); Reflex overrides it and it can cost frame rate when the processor is the limit. No gain is claimed.",
+    "gpu.nvidia-shader-cache-unlimited": "Keeps compiled shaders on disk without the driver's size limit, so they aren't compiled again; it uses disk space. No gain is claimed.",
+    "gpu.nvidia-vrr-set": "With G-SYNC already on for your one display, caps frames just below its refresh rate and sets driver V-Sync, both or neither, as NVIDIA's latency guide describes. It limits frame rate; no gain is claimed.",
+    "display.windowed-optimizations-on": "Windows 11 moves DirectX 10 and 11 games in a window or borderless to the flip presentation model, which Microsoft says lowers latency; only this entry of the graphics settings string changes. No gain is claimed.",
+    "display.windows-vrr-on": "Where a display already has variable refresh on, lets DirectX 11 full-screen games without their own support use it; only this entry of the graphics settings string changes. No gain is claimed.",
     "gpu.hardware-scheduling-on": "Lets a graphics card and driver that support it schedule their own work; set only once Windows confirms it is in effect. Offered, not applied: no independent test shows a gain, and frame times got worse in some games.",
 
     "system.ntfs-last-access-off": "NTFS stops writing a last-access time on every file read.",

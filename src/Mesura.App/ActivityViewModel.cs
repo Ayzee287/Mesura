@@ -20,6 +20,84 @@ public sealed class ActivityItem : Observable
         _services = services;
         Run = run;
         Undo = undo;
+        CheckNow = new AsyncCommand(CheckNowAsync, () => !_checking, e =>
+        {
+            _checking = false;
+            _services.Log($"Activity: the current state of {Run.Id} couldn't be read: {e.Message}");
+            _drift = [new StepLine(Tone.Muted, Loc.Get("Drift.Failed"), e.Message)];
+            Raise(nameof(DriftLines));
+            Raise(nameof(HasDrift));
+        });
+    }
+
+    private bool _checking;
+    private IReadOnlyList<StepLine> _drift = [];
+
+    /// <summary>
+    /// 1.0 F0 (F0-01): whether the run changed GPU settings or Windows graphics tokens whose current state can be compared with what Mesura set (an undo run has none).
+    /// </summary>
+    public bool CanCheckNow => ChangeDriftModel.HasDriftableChanges(Run);
+
+    /// <summary>Reads where each of those changes stands now, on request (it may start the command line that reads the drivers). It only reads; nothing is changed, whatever it finds.</summary>
+    public AsyncCommand CheckNow { get; }
+
+    /// <summary>What <see cref="CheckNow"/> found, one line per change, in the user's language; empty until it ran.</summary>
+    public IReadOnlyList<StepLine> DriftLines => _drift;
+
+    public bool HasDrift => _drift.Count > 0;
+
+    private async Task CheckNowAsync()
+    {
+        _checking = true;
+        CheckNow.RaiseCanExecuteChanged();
+        try
+        {
+            var reader = _services.Reader;
+            var catalog = _services.WindowsCatalog.Catalog;
+            var drifts = await Task.Run(() => ChangeDriftModel.ForRun(Run, reader.ForEvaluationPass(), catalog));
+            _drift = [.. drifts.Select(DriftLine).Append(new StepLine(Tone.Muted, Loc.Get("Drift.Note")))];
+            foreach (var drift in drifts)
+            {
+                _services.Log($"Activity, {Run.Id}: {drift.State}: {drift.English}");
+            }
+        }
+        finally
+        {
+            _checking = false;
+            CheckNow.RaiseCanExecuteChanged();
+        }
+
+        Raise(nameof(DriftLines));
+        Raise(nameof(HasDrift));
+    }
+
+    private StepLine DriftLine(ChangeDrift drift)
+    {
+        var step = Run.WindowsSteps.FirstOrDefault(s => s.OperationId.Equals(drift.OperationId, StringComparison.OrdinalIgnoreCase));
+        var name = step is null ? drift.Change.Target : RunActions.StepName(_services, step);
+        var conditions = string.Join(", ", drift.Broken.Select(c => Loc.Get($"Drift.Condition.{c.Code}")));
+        // 1.0 F0: the same mapping the command line's line comes from (ChangeDriftWords), so both name the same state; a cause only where the driver evidence gives one.
+        var (key, args) = ChangeDriftWords.State(drift);
+        var text = drift.State == DriftState.ConditionsChanged ? Loc.Format(key, conditions)
+            : args.Count > 0 ? Loc.Format(key, [.. args])
+            : Loc.Get(key);
+        if (drift.Unread.Any() && drift.State is DriftState.AsSet or DriftState.ConditionsChanged)
+        {
+            text += Loc.Get("Drift.ConditionsUnread");
+        }
+
+        if (ChangeDriftWords.Driver(drift) is { } driver)
+        {
+            text += driver.Args.Count > 0 ? Loc.Format(driver.Key, [.. driver.Args]) : Loc.Get(driver.Key);
+        }
+
+        var tone = drift.State switch
+        {
+            DriftState.AsSet => Tone.Ok,
+            DriftState.Unreadable or DriftState.Unknown or DriftState.PendingRestart => Tone.Muted,
+            _ => Tone.Warn,
+        };
+        return new StepLine(tone, $"{name} · {text}", drift.English);
     }
 
     public SetupRun Run { get; }
@@ -66,14 +144,17 @@ public sealed class ActivityItem : Observable
     {
         get
         {
-            var applied = Run.WindowsSteps.Count(s => s.Status == WindowsOpStatus.Applied);
+            // 1.0 F3 (F3-05 corrective): a Windows apply or undo, finished or interrupted, is titled by what its record actually kept (RunTitle, from the kinds of the recorded
+            // changes): a graphics driver setting (AMD or NVIDIA) is never called a Windows setting, and a record of Windows settings only keeps its title from before.
+            if (RunTitle.For(Run) is { } title)
+            {
+                return title.Count is { } count ? WithSubject(Loc.Plural(title.Key, count)) : Loc.Get(title.Key);
+            }
+
             var apps = Run.Apps.Count(a => a.Status is InstallStatus.Succeeded or InstallStatus.SucceededRebootRequired);
             var configured = string.Join(", ", Run.Config.Select(c => c.AppName));
             return Run.Operation switch
             {
-                "windows-apply" when applied == 0 => WithSubject(Loc.Plural("Activity.WindowsTried", Run.WindowsSteps.Count)),
-                "windows-apply" => WithSubject(Loc.Plural("Activity.WindowsApplied", applied)),
-                "windows-revert" => WithSubject(Loc.Plural("Activity.WindowsReverted", Run.WindowsSteps.Count(s => s.Status == WindowsOpStatus.Reverted))),
                 "apps-install" => Loc.Plural("Activity.AppsInstalled", apps) + (Run.Config.Count > 0 ? " · " + Loc.Get("Activity.AndSetUp") : ""),
                 "apps-update" => Loc.Plural("Activity.AppsUpdated", apps),
                 "apps-uninstall" => Loc.Plural("Activity.AppsUninstalled", Run.Apps.Count(a => a.Status is InstallStatus.Succeeded or InstallStatus.SucceededRebootRequired)),
@@ -153,7 +234,20 @@ public sealed class ActivityItem : Observable
             var lines = new List<StepLine>();
             if (Run.WasInterrupted)
             {
-                lines.Add(new StepLine(Tone.Warn, Loc.Get("Activity.InterruptedLine")));
+                // 1.0 F3 (F3-05 corrective): "found in place" and "still holds the value the run wrote" are said only of ordinary changes; a change left for undo (an AMD Anti-Lag or
+                // frame-rate-target write the crash interrupted, its switch reading as before) is said apart: unfinished, switch as before, Undo offered, the group not called restored.
+                var kept = InterruptedChanges.Of(Run);
+                lines.Add(new StepLine(Tone.Warn, Loc.Get(kept.Shape switch
+                {
+                    InterruptedShape.LeftForUndoOnly => "Activity.InterruptedLeftOnlyLine",
+                    InterruptedShape.Mixed => "Activity.InterruptedMixedLine",
+                    _ => "Activity.InterruptedLine",
+                })));
+                var left = Run.WindowsSteps.Where(s => s.Changes.Any(c => c.LeftForUndo)).Select(s => RunActions.StepName(_services, s)).ToList();
+                if (left.Count > 0)
+                {
+                    lines.Add(new StepLine(Tone.Warn, Loc.Format("Activity.LeftForUndoLine", RunActions.Names(left))));
+                }
             }
 
             lines.AddRange(Run.Apps.Select(a => new StepLine(Tone.Of(StepWords.Install(a.Status)),
@@ -161,8 +255,9 @@ public sealed class ActivityItem : Observable
                 a.Status is InstallStatus.Failed or InstallStatus.WingetUnavailable ? a.Detail : null, a.AppId, RunActions.AppName(_services, a.AppId))));
             lines.AddRange(Run.Config.Select(c => new StepLine(Tone.Of(StepWords.Config(c)), RunActions.ConfigLine(c),
                 c.Status is ConfigImportStatus.Failed or ConfigImportStatus.ChangedSince ? c.Detail : null, c.PortId, c.AppName)));
-            lines.AddRange(Run.WindowsSteps.Select(w => new StepLine(Tone.Of(StepWords.Windows(w.Status)),
-                $"{RunActions.StepName(_services, w)} · {Loc.Get($"Step.{w.Status}")}", w.Ok ? null : w.Detail)));
+            lines.AddRange(Run.WindowsSteps.Select(w => Run.WasInterrupted && InterruptedChanges.Unfinished(w)
+                ? new StepLine(Tone.Warn, $"{RunActions.StepName(_services, w)} · {Loc.Get("Step.LeftForUndo")}", w.Detail)   // never "applied" (F3-05 corrective)
+                : new StepLine(Tone.Of(StepWords.Windows(w.Status)), $"{RunActions.StepName(_services, w)} · {Loc.Get($"Step.{w.Status}")}", w.Ok ? null : w.Detail)));
             lines.AddRange(Run.SetupSteps.SelectMany(s => RunActions.AdjustmentLines(s).Select(a => new StepLine(Tone.Info, a))
                 .Prepend(new StepLine(Tone.Of(RunActions.SetupStateWord(s.State)), RunActions.SetupStepLine(s)))));
             lines.AddRange(RunActions.FollowUps(_services, Run).Select(f => new StepLine(f.Tone, f.Text)));
@@ -202,7 +297,11 @@ public sealed class ActivityItem : Observable
         }
     }
 
-    public void Relocalize() => Raise(string.Empty);
+    public void Relocalize()
+    {
+        _drift = [];
+        Raise(string.Empty);
+    }
 }
 
 /// <summary>

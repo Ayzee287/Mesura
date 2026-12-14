@@ -24,6 +24,7 @@ public sealed partial class WindowsWriter : IWindowsWriter
     private readonly UserContext _user;
     private readonly SystemTools _tools;
     private readonly Func<UserContext, bool> _processIsUser;
+    private readonly SystemWriteLock _writeLock;
 
     /// <param name="user">The signed-in user whose per-user settings are written (from the state reader).</param>
     /// <param name="tools">The tool-backed settings (boot entry, hibernation, memory agent); the same instance the state reader reads through.</param>
@@ -32,11 +33,21 @@ public sealed partial class WindowsWriter : IWindowsWriter
     /// before a built-in app is removed or put back, beside <see cref="UserContext.ProcessIsUser"/>, because Windows does both for the account that asks.
     /// </param>
     public WindowsWriter(UserContext user, SystemTools? tools = null, Func<UserContext, bool>? processIsUser = null)
+        : this(user, tools, processIsUser, SystemWriteLock.Shared)
+    {
+    }
+
+    /// <param name="writeLock">The machine-wide write lock (1.0 F0, F0-03); tests pass one with a name of their own.</param>
+    internal WindowsWriter(UserContext user, SystemTools? tools, Func<UserContext, bool>? processIsUser, SystemWriteLock writeLock)
     {
         _user = user ?? throw new ArgumentNullException(nameof(user));
         _tools = tools ?? new SystemTools();
         _processIsUser = processIsUser ?? ProcessUser.Is;
+        _writeLock = writeLock ?? throw new ArgumentNullException(nameof(writeLock));
     }
+
+    /// <summary>1.0 F0 (F0-03): the window and the command line share one lock (<see cref="SystemWriteLock"/>), so two Mesura changes never run on this PC at once.</summary>
+    public IWriteLease BeginWrites(string purpose) => _writeLock.TryAcquire(purpose);
 
     public void SetSystemSetting(string kind, string name, string value) => _tools.Write(kind, name, value);
 
@@ -133,6 +144,42 @@ public sealed partial class WindowsWriter : IWindowsWriter
 #pragma warning disable RS0030 // The Windows configuration layer's one registry writer (class remarks).
         using var key = root.OpenSubKey(path, writable: true);
         key?.DeleteValue(name, throwOnMissingValue: false);
+#pragma warning restore RS0030
+    }
+
+    /// <summary>
+    /// The token primitive's write (1.0 P5, research 04 E.2): the Windows graphics settings string is replaced (or deleted) only while it still holds what the engine read, compared right
+    /// before the write through the same open key, so a change another program made in between is never overwritten. Only that one value is written this way.
+    /// </summary>
+    public void ReplaceRegistryString(string hive, string path, string name, string? expected, string? replacement)
+    {
+        if (!RegistryTokenSetting.IsLocation(hive, path, name))
+        {
+            throw new ArgumentException($@"Only the Windows graphics settings string is written this way, not {hive}\{path}\{name}.", nameof(name));
+        }
+
+        using var root = Root(hive);
+#pragma warning disable RS0030 // The Windows configuration layer's one registry writer (class remarks).
+        using var existing = root.OpenSubKey(path, writable: true);
+        var found = existing?.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+        var same = expected is null
+            ? found is null
+            : found is string text && existing!.GetValueKind(name) == RegistryValueKind.String && string.Equals(text, expected, StringComparison.Ordinal);
+        if (!same)
+        {
+            throw new InvalidOperationException($@"{hive}\{path}\{name} changed since Mesura read it, so it was left as it is.");
+        }
+
+        if (replacement is null)
+        {
+            existing?.DeleteValue(name, throwOnMissingValue: false);
+            return;
+        }
+
+        using var key = existing is null
+            ? root.CreateSubKey(path, writable: true) ?? throw new InvalidOperationException($@"Couldn't open {hive}\{path} for writing.")
+            : null;
+        (key ?? existing!).SetValue(name, replacement, RegistryValueKind.String);
 #pragma warning restore RS0030
     }
 

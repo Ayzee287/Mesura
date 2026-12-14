@@ -14,10 +14,16 @@ public enum GpuFeature
 
     /// <summary>AMD FreeSync on one display.</summary>
     FreeSync,
+
+    /// <summary>
+    /// AMD frame rate target control (FRTC, <c>IADLX3DFrameRateTargetControl</c>; 1.0 P4): on or off and its frame-rate target. A manual setting from the command line; policy 11 sets it only as part
+    /// of the variable-refresh set in Maximum (P6), and only if writing it doesn't turn Anti-Lag off.
+    /// </summary>
+    FrameRateTarget,
 }
 
-/// <summary>What the driver says about one switch: supported, on, and (Anti-Lag only) which level is selected.</summary>
-public sealed record GpuFeatureState(bool? Supported, bool? Enabled, int? Level = null, string? Note = null);
+/// <summary>What the driver says about one switch: supported, on, (Anti-Lag only) which level is selected and (frame rate target only, 1.0 P4) its value in frames per second.</summary>
+public sealed record GpuFeatureState(bool? Supported, bool? Enabled, int? Level = null, string? Note = null, int? Value = null);
 
 /// <summary>What a change would do, from fresh readings, before anything is written: the same text the apply step acts on.</summary>
 public sealed record GpuChangePreview(
@@ -80,7 +86,8 @@ public sealed record GpuChangeRecord(
     GpuChangeStatus Status,
     string? Detail,
     GpuFeatureState? After,
-    IReadOnlyDictionary<string, GpuFeatureState>? RelatedAfter)
+    IReadOnlyDictionary<string, GpuFeatureState>? RelatedAfter,
+    int? RequestedValue = null)
 {
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true, Converters = { new JsonStringEnumConverter() } };
 

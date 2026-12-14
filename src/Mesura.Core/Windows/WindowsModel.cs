@@ -70,6 +70,21 @@ public enum DeviceRequirement
 
     /// <summary>Cores of more than one efficiency class (Intel hybrid, AMD heterogeneous): for settings about which cores a thread prefers.</summary>
     HybridCpu,
+
+    /// <summary>1.0 P6, policy 11 §3: exactly one active display (a frame limit is one number for every display).</summary>
+    SingleDisplay,
+
+    /// <summary>1.0 P6: that display is driven by the GPU games run on (not a hybrid whose panel is on the integrated GPU).</summary>
+    DisplayOnGamingGpu,
+
+    /// <summary>1.0 P6: the gaming GPU's driver says variable refresh is already on for that display (Mesura fits the driver to it; it never turns it on for this set).</summary>
+    VrrActive,
+
+    /// <summary>1.0 P6: that display runs at the highest refresh rate Windows offers (a cap for a temporary rate would be out of date at once).</summary>
+    RefreshAtMax,
+
+    /// <summary>1.0 P6: some display has variable refresh on (the Windows switch, which affects only such displays).</summary>
+    AnyVrrActive,
 }
 
 /// <summary>
@@ -478,10 +493,14 @@ public sealed record WindowsOperation(
     IReadOnlyList<AppxSetting>? Appx = null,
     EffectCheck? Effect = null,
     IReadOnlyList<AdapterSetting>? Adapter = null,
-    IReadOnlyList<GpuSetting>? Gpu = null)
+    IReadOnlyList<GpuSetting>? Gpu = null,
+    IReadOnlyList<RegistryTokenSetting>? RegistryToken = null)
 {
     /// <summary>The GPU driver switches it sets (0.6: AMD Anti-Lag, the original).</summary>
     public IReadOnlyList<GpuSetting> GpuSettings => Gpu ?? [];
+
+    /// <summary>Tokens it sets inside a shared string value, every other token kept as found (1.0 P5: the Windows graphics settings).</summary>
+    public IReadOnlyList<RegistryTokenSetting> RegistryTokens => RegistryToken ?? [];
 
     /// <summary>What it sets on network adapters (properties, bindings, the power switch), adapter by adapter.</summary>
     public IReadOnlyList<AdapterSetting> AdapterSettings => Adapter ?? [];
@@ -559,7 +578,7 @@ public sealed record WindowsOperation(
         || PowerPlan is { CreateIfMissing: true } || PowerSettings.Count > 0 || Tasks.Count > 0 || TcpSettings.Count > 0 || SystemSettings.Count > 0 || AdapterSettings.Count > 0 || GpuSettings.Count > 0;
 
     /// <summary>Whether it changes per-user settings, which go to the signed-in user (<see cref="UserContext"/>).</summary>
-    public bool PerUser => Registry.Any(r => r.Hive == "HKCU") || RegistryEachSettings.Any(r => r.Hive == "HKCU") || AppxSettings.Count > 0
+    public bool PerUser => Registry.Any(r => r.Hive == "HKCU") || RegistryEachSettings.Any(r => r.Hive == "HKCU") || RegistryTokens.Any(r => r.Hive == "HKCU") || AppxSettings.Count > 0
         || (Observation?.Reads.Any(r => r.Hive == "HKCU") ?? false);
 
     /// <summary>Whether it changes machine-wide state (HKLM, services, features, power).</summary>
@@ -575,7 +594,7 @@ public sealed record WindowsOperation(
     /// </summary>
     public Confirmation Confirmation =>
         Effect is not null ? Confirmation.InEffect
-        : Registry.Count > 0 || RegistryEachSettings.Count > 0 ? Confirmation.Stored
+        : Registry.Count > 0 || RegistryEachSettings.Count > 0 || RegistryTokens.Count > 0 ? Confirmation.Stored
         : Confirmation.SystemReported;
 }
 

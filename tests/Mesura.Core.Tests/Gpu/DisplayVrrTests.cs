@@ -24,7 +24,10 @@ public sealed class DisplayVrrTests
         var assessment = DisplayVrr.Assess([Fact("AMD", index: 1, possible: true, enabled: false), Fact("NVIDIA", possible: true, enabled: false), Fact("NVIDIA", index: 2, possible: true, enabled: true)]);
 
         Assert.Equal(VrrState.CanEnable, assessment.Displays[0].State);
-        Assert.Contains("--display 1", assessment.Displays[0].Action, StringComparison.Ordinal);
+        // F5-02 (owner decision D1): with the AMD switch off (as tests run) the held-back FreeSync write is not offered; AMD Software's own route is, and the hold-back is said.
+        Assert.Contains("in AMD Software", assessment.Displays[0].Action, StringComparison.Ordinal);
+        Assert.Contains("held back in this build until it is validated on a real Radeon (HW-A5, OD-5)", assessment.Displays[0].Action, StringComparison.Ordinal);
+        Assert.DoesNotContain("--apply", assessment.Displays[0].Action, StringComparison.Ordinal);
         Assert.Equal(VrrState.CanEnable, assessment.Displays[1].State);
         Assert.Contains("NVIDIA Control Panel", assessment.Displays[1].Action, StringComparison.Ordinal);
         Assert.Equal(VrrState.Active, assessment.Displays[2].State);

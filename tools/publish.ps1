@@ -32,7 +32,8 @@ if ([IO.Path]::GetFullPath($current).TrimEnd('\').StartsWith([IO.Path]::GetFullP
   throw "Refusing to publish into the installed Mesura ($installed). Publish to artifacts\current and copy by hand if you mean to."
 }
 
-$version = ([xml](Get-Content (Join-Path $repo 'Directory.Build.props'))).Project.PropertyGroup.Version
+# The first PropertyGroup's Version (Directory.Build.props has a second, conditional group since 1.0.0).
+$version = @(([xml](Get-Content (Join-Path $repo 'Directory.Build.props'))).Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ })[0]
 $stamp = if ($Label) { "$version-$Label" } else { $version }
 $commit = (git -C $repo rev-parse --short HEAD).Trim()
 $dirty = [bool](git -C $repo status --porcelain)

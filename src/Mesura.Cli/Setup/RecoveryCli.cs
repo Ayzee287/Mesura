@@ -15,7 +15,13 @@ internal static class RecoveryCli
     {
         ArgumentNullException.ThrowIfNull(reader);
         var configurator = new WindowsConfigurator(reader, new WindowsWriter(reader.User, reader.Tools as SystemTools));
-        var report = RunRecovery.Recover(store ?? new SetupStore(), configurator.Check, RunRecovery.ProcessIsAlive, () => DateTimeOffset.UtcNow);
+        var report = RunRecovery.Recover(store ?? new SetupStore(), configurator.Check, RunRecovery.ProcessIsAlive, () => DateTimeOffset.UtcNow, SystemWriteLock.Shared);
+        if (report.Deferred is { } deferred)
+        {
+            Console.Error.WriteLine(deferred); // 1.0 F0 (F0-03)
+            return;
+        }
+
         foreach (var run in report.Recovered)
         {
             var f = run.Findings;
@@ -24,6 +30,11 @@ internal static class RecoveryCli
                   + (f.Other > 0 ? $", {f.Other} can't be told" : "") + (f.NotMade > 0 ? $", {f.NotMade} were never made" : "")
                   + $"; recorded as {record.Id}. Undo with 'mesura windows revert --run {record.Id} --apply'."
                 : $"Mesura stopped before run {run.RunId} finished; none of its changes is in place, so there is nothing to undo.");
+            foreach (var vendor in run.Vendor ?? [])
+            {
+                // 1.0 F0 (F0-05): the NVIDIA/AMD record of a GPU change found never made; only a settled one changed.
+                Console.Error.WriteLine($"  {vendor.Vendor} change {vendor.RecordId}: {vendor.Outcome}. {vendor.Note}");
+            }
         }
 
         foreach (var problem in report.Problems)

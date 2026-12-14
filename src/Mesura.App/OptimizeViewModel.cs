@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -277,6 +278,7 @@ public sealed class OptimizeViewModel : Observable, IPageState
         Refresh = new AsyncCommand(RefreshAllAsync, () => !_busy && !state.Busy, Fail);
         OpenAllSettings = new RelayCommand(openAllSettings);
         OpenApps = new RelayCommand(openApps);
+        OpenActivityForDrift = new RelayCommand(() => _openActivity(DriftRunId));
         Cancel = new RelayCommand(() =>
         {
             _cancel?.Cancel();
@@ -416,6 +418,9 @@ public sealed class OptimizeViewModel : Observable, IPageState
 
     public RelayCommand OpenApps { get; }
 
+    /// <summary>1.0 F1 (F1-02): opens Activity at the run of the first drift finding, where its Undo is (nothing is changed by opening it).</summary>
+    public RelayCommand OpenActivityForDrift { get; }
+
     public RelayCommand Cancel { get; }
 
     public AsyncCommand ContinueSetup { get; }
@@ -542,6 +547,36 @@ public sealed class OptimizeViewModel : Observable, IPageState
     }
 
     public bool HasNotHere => NotHere.Count > 0;
+
+    // ---- 1.0 F1 (F1-02): what Mesura changed and still owns that no longer stands as it set it -------------------------------------------------------------
+
+    private IReadOnlyList<DriftFinding> _drift = [];
+
+    /// <summary>The drift and condition findings, read afresh with the plan; each says what is known and offers only Undo in Activity or a new plan. Nothing is changed by them.</summary>
+    public IReadOnlyList<string> DriftLines => [.. _drift.Select(DriftText.Line)];
+
+    public bool HasDrift => _drift.Count > 0;
+
+    public string DriftHeader => Loc.Plural("Plan.Drift.Header", _drift.Count);
+
+    private string? DriftRunId => _drift.FirstOrDefault(f => f.Offers.Contains(DriftOffer.UndoRun))?.RunId ?? _drift.FirstOrDefault()?.RunId;
+
+    private async Task ReadDriftAsync()
+    {
+        try
+        {
+            _drift = await Task.Run(_services.ReadDriftFindings);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            _drift = []; // a failed reading claims no drift; the reason is in the session log
+            _services.Log("Plan: what Mesura changed couldn't be compared with the PC now: " + e.Message);
+        }
+
+        Raise(nameof(DriftLines));
+        Raise(nameof(HasDrift));
+        Raise(nameof(DriftHeader));
+    }
 
     public string NotHereHeader => Loc.Plural("Plan.NotHere.Header", NotHere.Count);
 
@@ -849,7 +884,7 @@ public sealed class OptimizeViewModel : Observable, IPageState
 
         Raise(nameof(Facts));
         Rebuild();
-        await Task.WhenAll(ReadRuntimesAsync(), ReadNvidiaToolsAsync(), LookUpDriverAsync());
+        await Task.WhenAll(ReadRuntimesAsync(), ReadNvidiaToolsAsync(), LookUpDriverAsync(), ReadDriftAsync());
         if (WaitingForDriver)
         {
             _watch.Start();
@@ -860,7 +895,7 @@ public sealed class OptimizeViewModel : Observable, IPageState
     {
         _installedRuntimes = null;
         Raise(nameof(Checking));
-        await Task.WhenAll(_state.RefreshAsync(), ReadRuntimesAsync(), ReadNvidiaToolsAsync());
+        await Task.WhenAll(_state.RefreshAsync(), ReadRuntimesAsync(), ReadNvidiaToolsAsync(), ReadDriftAsync());
     }
 
     private async Task ReadRuntimesAsync()
@@ -1394,6 +1429,11 @@ public sealed class OptimizeViewModel : Observable, IPageState
             notes.Add(Loc.Plural(Loc.AdminKey("Optimize.ConfirmAdmin"), admin));
         }
 
+        if (RunActions.OutsideValueNote(rows) is { } outside)
+        {
+            notes.Add(outside); // 1.0 F2 (F2-01, OD-1)
+        }
+
         if (steps.Any(s => s.Kind == StepKind.NvidiaDriver))
         {
             notes.Add(Loc.Get("Setup.ConfirmDriverNote"));
@@ -1551,7 +1591,7 @@ public sealed class OptimizeViewModel : Observable, IPageState
             _watch.Stop();
         }
 
-        await Task.WhenAll(ReadRuntimesAsync(), ReadNvidiaToolsAsync());
+        await Task.WhenAll(ReadRuntimesAsync(), ReadNvidiaToolsAsync(), ReadDriftAsync());
     }
 
     private void ShowResult(SetupSitting sitting)

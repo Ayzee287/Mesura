@@ -13,21 +13,21 @@ namespace Mesura.Setup.Tests.Gpu;
 /// file in a temporary folder that the launch is pointed at; no AMD driver and no GPU is involved.
 /// </summary>
 [Collection("fake-adlx")]
-public sealed class AmdCommandLineProcessTests : IDisposable
+public sealed class GpuCommandLineProcessTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("mesura-cli-process-").FullName;
 
-    public AmdCommandLineProcessTests()
+    public GpuCommandLineProcessTests()
     {
-        AmdCommandLineRunner.RunOverride = null;
+        GpuCommandLineRunner.RunOverride = null;
         AmdCommandLine.PathOverride = null;
-        AmdCommandLineRunner.TimeoutOverride = TimeSpan.FromSeconds(3);
+        GpuCommandLineRunner.TimeoutOverride = TimeSpan.FromSeconds(3);
     }
 
     public void Dispose()
     {
         AmdCommandLine.PathOverride = null;
-        AmdCommandLineRunner.TimeoutOverride = null;
+        GpuCommandLineRunner.TimeoutOverride = null;
         Directory.Delete(_dir, recursive: true);
     }
 
@@ -46,7 +46,7 @@ public sealed class AmdCommandLineProcessTests : IDisposable
     {
         Script("crash.cmd", "echo Fatal error.\r\necho 0xC0000005\r\nexit /b -1073741819");
 
-        var reading = AmdCommandLineRunner.ReadAntiLag();
+        var reading = GpuCommandLineRunner.ReadAntiLag();
 
         Assert.Equal(GpuAvailability.Unreadable, reading!.Availability);
         Assert.Null(reading.Enabled);
@@ -58,7 +58,7 @@ public sealed class AmdCommandLineProcessTests : IDisposable
     {
         Script("crash.cmd", "echo Fatal error.\r\nexit /b -1073741819");
 
-        var error = Assert.Throws<InvalidOperationException>(() => Writer().SetGpuFeature("amd", "antilag", 0, enabled: true));
+        var error = Assert.Throws<GpuWriteException>(() => Writer().SetGpuFeature("amd", "antilag", 0, enabled: true, "20261127T0130001234567Z-gpu-antilag"));
 
         Assert.Contains("Fatal error", error.Message, StringComparison.Ordinal);
     }
@@ -69,7 +69,7 @@ public sealed class AmdCommandLineProcessTests : IDisposable
         Script("hang.cmd", "ping -n 120 127.0.0.1 >nul");
         var watch = Stopwatch.StartNew();
 
-        var reading = AmdCommandLineRunner.ReadAntiLag();
+        var reading = GpuCommandLineRunner.ReadAntiLag();
 
         watch.Stop();
         Assert.Equal(GpuAvailability.Unreadable, reading!.Availability);
@@ -81,8 +81,8 @@ public sealed class AmdCommandLineProcessTests : IDisposable
     {
         AmdCommandLine.PathOverride = Path.Combine(_dir, "not-there.cmd");
 
-        Assert.False(AmdCommandLineRunner.Available);
-        Assert.Equal(GpuAvailability.Unreadable, AmdCommandLineRunner.ReadAntiLag()!.Availability);
+        Assert.False(GpuCommandLineRunner.Available);
+        Assert.Equal(GpuAvailability.Unreadable, GpuCommandLineRunner.ReadAntiLag()!.Availability);
         Assert.Throws<InvalidOperationException>(() => Writer().UndoGpuChange("20261104T000000000Z-gpu-antilag"));
     }
 }

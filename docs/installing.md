@@ -13,8 +13,9 @@ Both are self-contained: no .NET or other runtime is needed on the PC. Windows 1
 
 ## The installer
 
-Download `Mesura-<version>-x64.msi` (English wizard) or `Mesura-<version>-x64-ru.msi` (Russian wizard) and compare its SHA-256 with `SHA256SUMS.txt` of the same release. The installers are
+Download `Mesura-<version>-x64.msi` and compare its SHA-256 with `SHA256SUMS.txt` of the same release. The installers are
 not Authenticode-signed (no certificate yet), so Windows may show a SmartScreen warning: *More info > Run anyway*.
+Since 1.0 one package holds both languages: its wizard is in Russian when the user's Windows language settings are Russian (Windows Installer's user language ID, which in a test followed the regional format), in English otherwise (`TRANSFORMS=:1049` or `:1033` on the `msiexec` command line chooses one). Up to 0.9 there were two packages, `-x64.msi` (English) and `-x64-ru.msi` (Russian).
 
 - **Where it installs.** The wizard's second page asks who Mesura is for (0.5).
   **For all users of this PC (recommended, selected by default)**: `Program Files\Mesura`; Windows asks you to approve the installation as administrator when it starts (the ordinary Windows Installer prompt, nothing avoids it). Only this copy can ask for administrator rights each time it starts, and a program in `Program Files` cannot be replaced by something you ran.

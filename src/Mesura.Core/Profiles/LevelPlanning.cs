@@ -22,11 +22,13 @@ public sealed record PlanningContext(WindowsCatalog Catalog, HardwareProfile? Ha
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentNullException.ThrowIfNull(reader);
         var cache = new Dictionary<string, OperationEvaluation?>(StringComparer.OrdinalIgnoreCase);
-        return new PlanningContext(catalog, hardware, reader, id =>
+        // 1.0 F0 (F0-02): one plan is one evaluation pass: each GPU driver's report and the display facts are read once for it.
+        var pass = reader.ForEvaluationPass();
+        return new PlanningContext(catalog, hardware, pass, id =>
         {
             if (!cache.TryGetValue(id, out var evaluation))
             {
-                evaluation = catalog.ById(id) is { } op ? WindowsEvaluator.Evaluate(op, reader) : null;
+                evaluation = catalog.ById(id) is { } op ? WindowsEvaluator.Evaluate(op, pass) : null;
                 cache[id] = evaluation;
             }
 

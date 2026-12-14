@@ -21,6 +21,7 @@
             <p:AllSettingsPage x:Name="AllSettingsPage" Visibility="Collapsed" />
             <p:DebloatPage x:Name="DebloatPage" Visibility="Collapsed" />
             <p:FirmwarePage x:Name="FirmwarePage" Visibility="Collapsed" />
+            <p:GraphicsPage x:Name="GraphicsPage" Visibility="Collapsed" />
             <p:AppsPage x:Name="AppsPage" Visibility="Collapsed" />
             <p:BackupsPage x:Name="BackupsPage" Visibility="Collapsed" />
             <p:ActivationPage x:Name="ActivationPage" Visibility="Collapsed" />
@@ -34,6 +35,16 @@
         <!-- An update waiting (UpdateViewModel): one quiet card above the dock, never a pop-up. -->
         <l:UpdateCard x:Name="UpdateNotice" HorizontalAlignment="Right" VerticalAlignment="Bottom" Width="320" Margin="0,0,40,10"
                       Visibility="{Binding HasNoticeOrUpdate, Converter={StaticResource BoolToVisibility}}" />
+
+        <!-- 1.0 F0 (F7-03): which experimental switches are on, for as long as any is (MainWindow.xaml.cs). It names them and claims nothing about them; it can't be dismissed. -->
+        <Border x:Name="ExperimentalNotice" HorizontalAlignment="Left" VerticalAlignment="Bottom" MaxWidth="780" Margin="40,0,0,10" Padding="12,6" CornerRadius="12"
+                Background="{StaticResource Popover}" BorderBrush="{StaticResource Warning}" BorderThickness="1" Visibility="Collapsed"
+                AutomationProperties.AutomationId="ExperimentalNotice">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock Style="{StaticResource Icon}" Text="{StaticResource IconWarning}" FontSize="15" Foreground="{StaticResource Warning}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                <TextBlock x:Name="ExperimentalText" FontSize="12" TextWrapping="Wrap" MaxWidth="720" VerticalAlignment="Center" />
+            </StackPanel>
+        </Border>
 
         <!-- The command dock: the pages on the left, what the open page can do (its selection and its one primary action) on the right. -->
         <Grid Grid.Row="1" Margin="20,4,20,18">
@@ -68,6 +79,8 @@
                                      ToolTip="{l:T Nav.Debloat}" AutomationProperties.Name="{l:T Nav.Debloat}" />
                         <RadioButton x:Name="NavFirmware" Style="{StaticResource DockItem}" GroupName="Nav" Tag="{StaticResource IconBoard}" Content="{l:T Nav.Firmware}" Checked="OnNavigate"
                                      ToolTip="{l:T Nav.Firmware}" AutomationProperties.Name="{l:T Nav.Firmware}" />
+                        <RadioButton x:Name="NavGraphics" Style="{StaticResource DockItem}" GroupName="Nav" Tag="{StaticResource IconImage}" Content="{l:T Nav.Graphics}" Checked="OnNavigate"
+                                     ToolTip="{l:T Nav.Graphics}" AutomationProperties.Name="{l:T Nav.Graphics}" />
                         <Border Style="{StaticResource DockDivider}" />
                         <RadioButton x:Name="NavApps" Style="{StaticResource DockItem}" GroupName="Nav" Tag="{StaticResource IconApps}" Content="{l:T Nav.Apps}" Checked="OnNavigate"
                                      ToolTip="{l:T Nav.Apps}" AutomationProperties.Name="{l:T Nav.Apps}" />

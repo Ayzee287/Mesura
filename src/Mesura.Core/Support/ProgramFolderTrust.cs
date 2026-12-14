@@ -79,6 +79,44 @@ public static class ProgramFolderTrust
         }
     }
 
+    private const FileSystemRights FileChanges = FileSystemRights.WriteData | FileSystemRights.AppendData | FileSystemRights.WriteAttributes | FileSystemRights.WriteExtendedAttributes
+        | FileSystemRights.Delete | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
+
+    /// <summary>
+    /// The first thing that lets a non-administrator change <paramref name="file"/> itself, in words; <c>null</c> when only the system, administrators or the installer can (2026-12-12, for
+    /// the NVIDIA profile backup kept where only administrators can write). It reads the file's own owner and access list; whether the folder around it is protected is
+    /// <see cref="Why"/>'s question, asked separately. A reparse point is never protected. When the list can't be read the answer is a reason, not trust.
+    /// </summary>
+    public static string? FileWhy(string file)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(file);
+        try
+        {
+            var info = new FileInfo(Path.GetFullPath(file));
+            if (!info.Exists)
+            {
+                return "the file doesn't exist";
+            }
+
+            if (info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                return "it is a link to somewhere else";
+            }
+
+            var security = info.GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+            if (security.GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier owner && !IsTrusted(owner))
+            {
+                return $"it is owned by {Describe(owner)}, who can change who may write to it";
+            }
+
+            return Offending(security, FileChanges, thisFolderOnly: false);
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException or InvalidOperationException or PlatformNotSupportedException or ArgumentException)
+        {
+            return "its permissions couldn't be read (" + e.Message + ")";
+        }
+    }
+
     private static string? Offending(FileSystemSecurity security, FileSystemRights rights, bool thisFolderOnly)
     {
         foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))

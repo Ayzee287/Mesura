@@ -138,6 +138,16 @@ internal sealed unsafe class AdlxToggle(AdlxSession session, nint pointer) : Adl
     /// <summary>An <c>int</c> getter of the same object in another slot: wait-for-vertical-refresh's mode (5), Radeon Super Resolution's sharpness (7).</summary>
     public AdlxReading<int> Int(int slot) => ReadInt(slot);
 
+    /// <summary>
+    /// An <c>ADLX_IntRange</c> getter (<c>minValue</c>, <c>maxValue</c>, <c>step</c>, three <c>int</c>s; ADLXStructures.h) in another slot: the frame rate target's GetFPSRange (5). Read only.
+    /// </summary>
+    public AdlxReading<(int Min, int Max, int Step)> IntRange(int slot)
+    {
+        var range = stackalloc int[3];
+        var result = (AdlxResult)((delegate* unmanaged[Stdcall]<nint, int*, int>)AdlxSession.Slot(Pointer, slot))(Pointer, range);
+        return new(result, result.Succeeded() ? (range[0], range[1], range[2]) : default);
+    }
+
     /// <summary>Anti-Lag's <c>IADLX3DAntiLag1</c> (ADLX 1.1 and later): the level, found by asking; <see cref="AdlxResult.UnknownInterface"/> on a driver without it.</summary>
     public AdlxReading<int> AntiLagLevel()
     {

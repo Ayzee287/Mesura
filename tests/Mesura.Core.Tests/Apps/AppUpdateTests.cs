@@ -110,7 +110,11 @@ public sealed class AppUpdateTests
 
         public WingetRunResult ListUpgradeAvailable(AppPackage package)
         {
-            Listed.Add(package.WingetId);
+            lock (Listed)
+            {
+                Listed.Add(package.WingetId); // FindUpdates asks in parallel: an unlocked List<T>.Add could lose an entry (an intermittent failure seen 2026-12-05)
+            }
+
             if (Unreachable)
             {
                 return new WingetRunResult(true, unchecked((int)0x8A150107), "");

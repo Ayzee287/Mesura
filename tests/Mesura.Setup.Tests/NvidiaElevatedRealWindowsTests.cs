@@ -186,4 +186,32 @@ public sealed class NvidiaElevatedRealWindowsTests : IDisposable
         File.WriteAllText(Path.Combine(source, "nvidiaProfileInspector.exe"), "MZ not the release");
         Assert.NotNull(stager.Stage(new ProfileInspector(Path.Combine(source, "nvidiaProfileInspector.exe"), new Version(3, 0, 2, 1)), TestContext.Current.CancellationToken).Refusal);
     }
+
+    [Fact]
+    public void The_nvidia_backup_is_kept_where_a_program_running_as_the_user_can_neither_change_nor_replace_it_and_still_verifies_afterwards()
+    {
+        Assert.SkipUnless(Elevated(), NotElevated);
+        var root = ProtectedToolFolder.Persistent("nvidia-backups-" + _purpose);
+        Assert.NotNull(root);
+        _folders.Add(root!);
+        var vault = new ProtectedNvidiaBackups(() => true, () => root, ProgramFolderTrust.Why, ProgramFolderTrust.FileWhy); // the real checks
+        var content = System.Text.Encoding.Unicode.GetBytes("<ArrayOfProfile><Profile><ProfileName>Some Game</ProfileName></Profile></ArrayOfProfile>");
+        const string Run = "20261212T120000Z-setup";
+
+        Assert.Null(vault.Keep(Run, content).Refusal);
+        var folder = Path.Combine(root!, Run);
+        var backup = Path.Combine(folder, ProtectedNvidiaBackups.BackupName);
+        var record = Path.Combine(folder, ProtectedNvidiaBackups.RecordName);
+        Assert.Null(ProgramFolderTrust.Why(folder));
+        Assert.Null(ProgramFolderTrust.FileWhy(backup));
+        Assert.Null(ProgramFolderTrust.FileWhy(record));
+
+        AsStandardUser($"echo forged>> \"{backup}\"\r\necho forged> \"{record}\"\r\ndel /f /q \"{backup}\"\r\necho planted> \"{Path.Combine(folder, "planted.nip")}\"\r\nrename \"{folder}\" moved");
+
+        Assert.Equal(content, File.ReadAllBytes(backup));
+        Assert.False(File.Exists(Path.Combine(folder, "planted.nip")));
+        var opening = vault.Open(Run);
+        Assert.NotNull(opening.Backup);
+        Assert.Equal(content, opening.Backup.Content);
+    }
 }

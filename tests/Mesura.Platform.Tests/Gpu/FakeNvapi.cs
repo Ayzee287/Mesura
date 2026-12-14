@@ -6,7 +6,23 @@ namespace Mesura.Platform.Tests.Gpu;
 
 internal sealed record FakeNvDisplay(uint Id, uint Flags, uint VrrFlags, int VrrStatus = 0, string? Gdi = null);
 
-internal sealed record FakeNvSetting(uint Value, int Location = 2, bool Predefined = false);
+internal sealed record FakeNvSetting(uint Value, int Location = 2, bool Predefined = false, int Type = 0);
+
+/// <summary>1.0 F2 (F2-03): one existing driver profile of the fake (a game's): its name, its programs, the values it holds and NVIDIA's predefined values in it.</summary>
+internal sealed class FakeNvProfile
+{
+    public required string Name { get; init; }
+
+    public bool Predefined { get; init; } = true;
+
+    public List<(string App, string? Friendly, bool Predefined)> Apps { get; } = [];
+
+    /// <summary>The values saved in the profile (user values, or predefined ones written as such).</summary>
+    public Dictionary<uint, FakeNvSetting> Settings { get; } = [];
+
+    /// <summary>NVIDIA's predefined values in this profile: what a setting shows when the profile holds no user value (and what DeleteProfileSetting brings back).</summary>
+    public Dictionary<uint, uint> PredefinedValues { get; } = [];
+}
 
 /// <summary>
 /// A stand-in for <c>nvapi64.dll</c> that is real at the ABI level: <c>nvapi_QueryInterface</c> hands out native function pointers by NVIDIA's interface ids, and each function checks the structure
@@ -41,6 +57,63 @@ internal static unsafe class FakeNvapi
 
     public static bool Initialised { get; private set; }
 
+    // ---- 1.0 P3: the DRS write functions, with a session that stages changes until SaveSettings, and failures to inject ----------------------------------------
+
+    /// <summary>NVIDIA's predefined values in the Base Profile: what a setting shows when no user value is set (and what DeleteProfileSetting brings back).</summary>
+    public static Dictionary<uint, uint> Predefined { get; } = [];
+
+    /// <summary>Values the Base Profile shows from another profile (location 1, global) when it holds none of its own.</summary>
+    public static Dictionary<uint, uint> Inherited { get; } = [];
+
+    /// <summary>A status GetSetting answers for a setting instead of reading it.</summary>
+    public static Dictionary<uint, int> ReadStatus { get; } = [];
+
+    public static int SetStatus { get; set; }
+
+    public static int DeleteStatus { get; set; }
+
+    public static int SaveStatus { get; set; }
+
+    /// <summary>With a failing <see cref="SaveStatus"/>: the save keeps the changes all the same (a non-atomic save, A4).</summary>
+    public static bool SaveKeepsAnyway { get; set; }
+
+    /// <summary>The driver takes SetSetting and SaveSettings and keeps the old value (the write is silently ignored).</summary>
+    public static bool IgnoresWrites { get; set; }
+
+    /// <summary>Every DRS write call, in order: <c>set 0x…=…</c>, <c>delete 0x…</c>, <c>save</c>.</summary>
+    public static List<string> Writes { get; } = [];
+
+    /// <summary>Called on each SetSetting before it takes effect (a test changes the driver between steps here).</summary>
+    public static Action? OnSet { get; set; }
+
+    private static Dictionary<uint, FakeNvSetting>? _staged;
+
+    // ---- 1.0 F2 (F2-03): game profiles, found by program path, and the read functions that find them ----------------------------------------------------------
+
+    private const nint FirstGameHandle = 0x4000;
+
+    /// <summary>The game profiles by handle (from 0x4000); a session stages changes to them until SaveSettings, like the Base Profile.</summary>
+    public static Dictionary<nint, FakeNvProfile> Profiles { get; } = [];
+
+    /// <summary>A status FindApplicationByName answers instead of looking (an unknown "not found" code, U-N3).</summary>
+    public static int? FindStatus { get; set; }
+
+    /// <summary>FindApplicationByName answers OK with this handle (the Base or the global profile) instead of a game's.</summary>
+    public static nint? FindAnswersHandle { get; set; }
+
+    public static int ProfileInfoStatus { get; set; }
+
+    private static Dictionary<nint, Dictionary<uint, FakeNvSetting>>? _stagedGames;
+
+    public static nint AddProfile(FakeNvProfile profile)
+    {
+        var handle = FirstGameHandle + Profiles.Count;
+        Profiles[handle] = profile;
+        return handle;
+    }
+
+    private static Dictionary<uint, FakeNvSetting> GameSettings(nint profile) => _stagedGames?[profile] ?? Profiles[profile].Settings;
+
     public static void Reset()
     {
         GpuNames = ["NVIDIA GeForce RTX 3080"];
@@ -53,6 +126,19 @@ internal static unsafe class FakeNvapi
         GlobalIsBase = true;
         UnloadCalls = SessionsOpened = SessionsDestroyed = CallsAfterUnload = 0;
         Initialised = false;
+        Predefined.Clear();
+        Inherited.Clear();
+        ReadStatus.Clear();
+        SetStatus = DeleteStatus = SaveStatus = 0;
+        SaveKeepsAnyway = IgnoresWrites = false;
+        Writes.Clear();
+        OnSet = null;
+        _staged = null;
+        Profiles.Clear();
+        FindStatus = null;
+        FindAnswersHandle = null;
+        ProfileInfoStatus = 0;
+        _stagedGames = null;
     }
 
     public static NvapiEntryPoints EntryPoints() => new(&QueryInterface);
@@ -96,6 +182,13 @@ internal static unsafe class FakeNvapi
             0xda8466a0 => (nint)(delegate* unmanaged[Cdecl]<nint, nint*, int>)&DrsBase,
             0x617bff9f => (nint)(delegate* unmanaged[Cdecl]<nint, nint*, int>)&DrsGlobal,
             0x73bf8338 => (nint)(delegate* unmanaged[Cdecl]<nint, nint, uint, byte*, int>)&DrsGetSetting,
+            0x577dd202 => (nint)(delegate* unmanaged[Cdecl]<nint, nint, byte*, int>)&DrsSetSetting,
+            0xe4a26362 => (nint)(delegate* unmanaged[Cdecl]<nint, nint, uint, int>)&DrsDeleteProfileSetting,
+            0xfcbc7e14 => (nint)(delegate* unmanaged[Cdecl]<nint, int>)&DrsSave,
+            0xeee566b2 => (nint)(delegate* unmanaged[Cdecl]<nint, char*, nint*, byte*, int>)&DrsFindApplicationByName,
+            0x7e4a9a0b => (nint)(delegate* unmanaged[Cdecl]<nint, char*, nint*, int>)&DrsFindProfileByName,
+            0x61cd6fd6 => (nint)(delegate* unmanaged[Cdecl]<nint, nint, byte*, int>)&DrsGetProfileInfo,
+            0x7fa2173a => (nint)(delegate* unmanaged[Cdecl]<nint, nint, uint, uint*, byte*, int>)&DrsEnumApplications,
             _ => 0, // an id the fake does not know: any setter, save or restore function lands here and is recorded in Requested
         };
     }
@@ -233,11 +326,231 @@ internal static unsafe class FakeNvapi
     private static int DrsDestroy(nint session)
     {
         SessionsDestroyed++;
+        _staged = null;   // what the session did not save is gone
+        _stagedGames = null;
         return 0;
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static int DrsLoad(nint session) => 0;
+    private static int DrsLoad(nint session)
+    {
+        _staged = new Dictionary<uint, FakeNvSetting>(BaseSettings);   // a session works on its own copy until it saves
+        _stagedGames = Profiles.ToDictionary(p => p.Key, p => new Dictionary<uint, FakeNvSetting>(p.Value.Settings));
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int DrsSetSetting(nint session, nint profile, byte* setting)
+    {
+        Use();
+        if (*(uint*)setting != 0x00013020)
+        {
+            return NvapiStatus.IncompatibleStructVersion;
+        }
+
+        var id = *(uint*)(setting + 4100);
+        var value = *(uint*)(setting + 8220);
+        Writes.Add(Profiles.TryGetValue(profile, out var named) ? $"set 0x{id:X8}={value} @{named.Name}" : $"set 0x{id:X8}={value}");
+        OnSet?.Invoke();
+        if (*(int*)(setting + 4104) != 0)
+        {
+            return -168; // DATATYPE_MISMATCH
+        }
+
+        if (SetStatus != 0)
+        {
+            return SetStatus;
+        }
+
+        if (Profiles.ContainsKey(profile) && _stagedGames is not null)
+        {
+            if (!IgnoresWrites)
+            {
+                _stagedGames[profile][id] = new FakeNvSetting(value, Location: 0);
+            }
+
+            return 0;
+        }
+
+        if (profile != 0x2000 || _staged is null)
+        {
+            return -163; // PROFILE_NOT_FOUND
+        }
+
+        if (!IgnoresWrites)
+        {
+            _staged[id] = new FakeNvSetting(value);
+        }
+
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int DrsDeleteProfileSetting(nint session, nint profile, uint id)
+    {
+        Use();
+        Writes.Add(Profiles.TryGetValue(profile, out var named) ? $"delete 0x{id:X8} @{named.Name}" : $"delete 0x{id:X8}");
+        if (DeleteStatus != 0)
+        {
+            return DeleteStatus;
+        }
+
+        if (named is not null)
+        {
+            _stagedGames?[profile].Remove(id);
+            return 0;
+        }
+
+        _staged?.Remove(id);
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int DrsSave(nint session)
+    {
+        Use();
+        Writes.Add("save");
+        if (SaveStatus != 0 && !SaveKeepsAnyway)
+        {
+            return SaveStatus;
+        }
+
+        if (_staged is not null)
+        {
+            BaseSettings.Clear();
+            foreach (var (k, v) in _staged)
+            {
+                BaseSettings[k] = v;
+            }
+        }
+
+        if (_stagedGames is not null)
+        {
+            foreach (var (handle, settings) in _stagedGames)
+            {
+                Profiles[handle].Settings.Clear();
+                foreach (var (k, v) in settings)
+                {
+                    Profiles[handle].Settings[k] = v;
+                }
+            }
+        }
+
+        return SaveStatus;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int DrsFindApplicationByName(nint session, char* name, nint* profile, byte* application)
+    {
+        Use();
+        if (*(uint*)application != 0x0004500C)
+        {
+            return NvapiStatus.IncompatibleStructVersion;
+        }
+
+        if (FindStatus is { } forced)
+        {
+            return forced;
+        }
+
+        if (FindAnswersHandle is { } global)
+        {
+            *profile = global;
+            return 0;
+        }
+
+        var path = new string(name);
+        foreach (var (handle, game) in Profiles)
+        {
+            var app = game.Apps.FirstOrDefault(a => a.App.Equals(path, StringComparison.OrdinalIgnoreCase) || a.App.Equals(Path.GetFileName(path), StringComparison.OrdinalIgnoreCase));
+            if (app.App is not null)
+            {
+                *profile = handle;
+                Write(application + 8, app.App);
+                return 0;
+            }
+        }
+
+        return -166; // EXECUTABLE_NOT_FOUND
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int DrsFindProfileByName(nint session, char* name, nint* profile)
+    {
+        Use();
+        var wanted = new string(name);
+        foreach (var (handle, game) in Profiles.Where(p => p.Value.Name == wanted))
+        {
+            *profile = handle;
+            return 0;
+        }
+
+        return -163; // PROFILE_NOT_FOUND
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int DrsGetProfileInfo(nint session, nint profile, byte* info)
+    {
+        Use();
+        if (*(uint*)info != 0x00011014)
+        {
+            return NvapiStatus.IncompatibleStructVersion;
+        }
+
+        if (ProfileInfoStatus != 0)
+        {
+            return ProfileInfoStatus;
+        }
+
+        if (!Profiles.TryGetValue(profile, out var game))
+        {
+            return -163;
+        }
+
+        Write(info + 4, game.Name);
+        *(uint*)(info + 4104) = game.Predefined ? 1u : 0u;
+        *(uint*)(info + 4108) = (uint)game.Apps.Count;
+        *(uint*)(info + 4112) = (uint)GameSettings(profile).Count;
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int DrsEnumApplications(nint session, nint profile, uint start, uint* count, byte* application)
+    {
+        Use();
+        if (*(uint*)application != 0x0004500C || *count < 1)
+        {
+            return NvapiStatus.IncompatibleStructVersion;
+        }
+
+        if (!Profiles.TryGetValue(profile, out var game))
+        {
+            return -163;
+        }
+
+        if (start >= game.Apps.Count)
+        {
+            return -7; // END_ENUMERATION
+        }
+
+        var app = game.Apps[(int)start];
+        *(uint*)(application + 4) = app.Predefined ? 1u : 0u;
+        Write(application + 8, app.App);
+        Write(application + 4104, app.Friendly ?? string.Empty);
+        *count = 1;
+        return 0;
+    }
+
+    private static void Write(byte* target, string text)
+    {
+        var chars = (char*)target;
+        for (var i = 0; i < text.Length; i++)
+        {
+            chars[i] = text[i];
+        }
+
+        chars[text.Length] = ' ';
+    }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int DrsBase(nint session, nint* profile)
@@ -262,12 +575,55 @@ internal static unsafe class FakeNvapi
             return NvapiStatus.IncompatibleStructVersion;
         }
 
-        if (profile != 0x2000 || !BaseSettings.TryGetValue(id, out var found))
+        if (ReadStatus.TryGetValue(id, out var forced))
+        {
+            return forced;
+        }
+
+        var source = _staged ?? BaseSettings;
+        if (Profiles.TryGetValue(profile, out var game))
+        {
+            // A game's profile: its own value (location 0), NVIDIA's predefined value in it, else what the Base Profile gives (location 2) or another profile (1), else not found.
+            FakeNvSetting? seen = GameSettings(profile).TryGetValue(id, out var own) ? own with { Location = 0 }
+                : game.PredefinedValues.TryGetValue(id, out var predefinedHere) ? new FakeNvSetting(predefinedHere, Location: 0, Predefined: true)
+                : source.TryGetValue(id, out var fromBase) ? fromBase with { Location = 2 }
+                : Predefined.TryGetValue(id, out var basePredefined) ? new FakeNvSetting(basePredefined, Location: 2, Predefined: true)
+                : Inherited.TryGetValue(id, out var global) ? new FakeNvSetting(global, Location: 1)
+                : null;
+            if (seen is null)
+            {
+                return NvapiStatus.SettingNotFound;
+            }
+
+            *(int*)(setting + 4104) = seen.Type;
+            *(int*)(setting + 4108) = seen.Location;
+            *(uint*)(setting + 4112) = seen.Predefined ? 1u : 0u;
+            *(uint*)(setting + 8220) = seen.Value;
+            return 0;
+        }
+
+        if (profile != 0x2000)
         {
             return NvapiStatus.SettingNotFound;
         }
 
-        *(int*)(setting + 4104) = 0;                        // a DWORD setting
+        if (!source.TryGetValue(id, out var found))
+        {
+            if (Predefined.TryGetValue(id, out var predefined))
+            {
+                found = new FakeNvSetting(predefined, Location: 2, Predefined: true);
+            }
+            else if (Inherited.TryGetValue(id, out var inherited))
+            {
+                found = new FakeNvSetting(inherited, Location: 1);
+            }
+            else
+            {
+                return NvapiStatus.SettingNotFound;
+            }
+        }
+
+        *(int*)(setting + 4104) = found.Type;               // 0 = a DWORD setting
         *(int*)(setting + 4108) = found.Location;
         *(uint*)(setting + 4112) = found.Predefined ? 1u : 0u;
         *(uint*)(setting + 8220) = found.Value;

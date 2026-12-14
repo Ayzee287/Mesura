@@ -6,7 +6,7 @@ namespace Mesura.Platform.Windows.Gpu;
 
 /// <summary>
 /// What the window needs to know to leave AMD's <c>amdadlx64.dll</c> to Mesura's own command line. A crash inside that DLL (an access violation) cannot be caught by managed code and ends the process, so
-/// the window never calls it in its own process: the setup layer (<c>AmdCommandLineRunner</c>, the one owner of that process launch) runs <c>cli\mesura.exe</c>, the same reader and writer, and the window
+/// the window never calls it in its own process: the setup layer (<c>GpuCommandLineRunner</c>, the one owner of that process launch) runs <c>cli\mesura.exe</c>, the same reader and writer, and the window
 /// reads what it prints; a crash then costs a child process, not the window and the run it was recording. The command line itself calls ADLX directly (<see cref="IsCommandLine"/>). This class starts no
 /// process: it only says where the command line is and reads its report.
 /// </summary>

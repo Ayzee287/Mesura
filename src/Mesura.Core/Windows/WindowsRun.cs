@@ -43,6 +43,13 @@ public enum ChangeKind
     /// gives that record to the GPU writer, which puts back the switch and what the driver changed beside it.
     /// </summary>
     GpuFeature,
+
+    /// <summary>
+    /// One token inside a shared string value (1.0 P5, <see cref="RegistryTokenSetting"/>): Hive, Path and Name locate the value, Before and After are the whole raw string before and
+    /// after (<c>null</c>: no value), and <see cref="RecordedChange.Token"/>, <see cref="RecordedChange.TokenBefore"/> and <see cref="RecordedChange.TokenAfter"/> the token and its
+    /// own values. Undoing it puts back the whole string when nothing changed since, only the token when other tokens did, and nothing when the token itself was changed (research 04 E.2).
+    /// </summary>
+    RegistryToken,
 }
 
 /// <summary>
@@ -52,6 +59,8 @@ public enum ChangeKind
 /// power the scheme GUID.
 /// <see cref="RegistryKind"/> is the before value's type and <see cref="WrittenKind"/> the type written;
 /// <see cref="KeyCreated"/> says the run created the registry key, so undoing it removes the key if it is left empty.
+/// 1.0 F0 (F0-01): a GPU change also keeps <see cref="DriverVersion"/> and <see cref="GpuIdentity"/>, the driver version and PCI identity of the gaming adapter the change was read on, when
+/// both were known; drift compares them with the same adapter's now. Records made before 1.0 F0 have neither, and read as "not recorded" (never as a driver change).
 /// </summary>
 public sealed record RecordedChange(
     ChangeKind Kind,
@@ -66,12 +75,27 @@ public sealed record RecordedChange(
     bool KeyCreated = false,
     string? UserSid = null,
     string? Scheme = null,
-    bool Dc = false)
+    bool Dc = false,
+    string? Token = null,
+    string? TokenBefore = null,
+    string? TokenAfter = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? DriverVersion = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? GpuIdentity = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool PendingRestart = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool LeftForUndo = false)
 {
+    // PendingRestart (1.0 F3, F3-04; P7 D4): the GPU writer said the driver took the change but applies it only at the next restart (AMD SmartAccess Memory), so a reading may still show the state
+    // from before. Until then that state is Mesura's change waiting, not a change made by someone else: Undo still reaches it and the drift model says it waits. Absent in records before 1.0 F3.
+    //
+    // LeftForUndo (1.0 F3, F3-05): set only by recovery, on an AMD Anti-Lag or frame-rate-target change of an interrupted run whose switch read as before while the writer's own record still says
+    // Written (RecoverySettlement's LeftForUndo). The switch alone doesn't show whether the write moved the settings beside it (Chill, Boost, Enhanced Sync, the target and its value), so the change
+    // is kept in the run's record for Undo, which reaches the writer's own undo although the switch reads as before; the writer reads the whole group and puts back what differs. Never set by an
+    // apply or an undo, and absent in records before 1.0 F3.
+
     /// <summary>Whether restoring this change needs elevation, by the same rule applying it did.</summary>
     public bool NeedsElevation => Kind switch
     {
-        ChangeKind.Registry => RegistrySetting.NeedsElevationFor(Hive ?? "", Path ?? ""),
+        ChangeKind.Registry or ChangeKind.RegistryToken => RegistrySetting.NeedsElevationFor(Hive ?? "", Path ?? ""),
         ChangeKind.PowerScheme => false,
         _ => true,
     };

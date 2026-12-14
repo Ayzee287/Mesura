@@ -37,6 +37,7 @@ public sealed class SettingRow : Observable
     private OperationEvaluation _eval;
     private bool _checking = true;
     private bool _selected;
+    private IReadOnlyList<string> _replaced = [];
 
     public SettingRow(Services services, WindowsOperation op, Recommendation recommendation)
     {
@@ -216,7 +217,7 @@ public sealed class SettingRow : Observable
     {
         OperationState.Inapplicable => InapplicableReason(),
         OperationState.Blocked => Loc.Get(_eval.ReasonCode == WindowsEvaluator.OtherAccountCode ? "Reason.OtherAccount" : "Reason.Blocked"),
-        OperationState.Unknown when !_checking => Loc.Get("Reason.Unknown"),
+        OperationState.Unknown when !_checking => Loc.Get(Mesura.Core.Profiles.PlanReason.AdapterReasonKey(_eval.ReasonCode) ?? "Reason.Unknown"),
         OperationState.Partial => Loc.Get("Reason.Partial"),
         OperationState.PendingRestart => Loc.Get("Reason.PendingRestart"),
         OperationState.Applied when Operation.Applicable && !_checking && _services.PendingActivation(Id) is { } waiting => Loc.Get($"Reason.Needs{waiting}"),
@@ -262,6 +263,15 @@ public sealed class SettingRow : Observable
     public string Description => Loc.Description(Operation);
 
     public string Limitations => Loc.Limitations(Operation);
+
+    /// <summary>
+    /// 1.0 F2 (F2-01, OD-1): the NVIDIA settings this entry would change that now hold a value set outside Mesura (by the user, NVIDIA Control Panel, a <c>.nip</c> import or another tool, or
+    /// NVIDIA's predefined value). Empty when the setting is not set, only inherited, or holds Mesura's own value.
+    /// </summary>
+    public IReadOnlyList<string> ReplacedOutside => _checking ? [] : _replaced;
+
+    /// <summary>The OD-1 line in the details, in the user's language; empty unless a value set outside Mesura is replaced.</summary>
+    public string OutsideValueNote => ReplacedOutside.Count == 0 ? "" : Loc.Get("Details.ReplacesOutside");
 
     public string When => Operation.Applicable ? Loc.Get($"When.{Operation.Activation}") : "";
 
@@ -309,6 +319,9 @@ public sealed class SettingRow : Observable
     {
         _eval = evaluation;
         _checking = false;
+        _replaced = evaluation.Operation.GpuSettings.Any(g => g.IsNvidia) && evaluation.Items.Any(i => i.Setting is not null)
+            ? Mesura.Core.GpuControl.OutsideValues.Replaced(evaluation, _services.NvidiaRecords())
+            : [];
         if (!CanSelect)
         {
             _selected = false;
@@ -404,7 +417,8 @@ public sealed class WindowsStateModel : Observable
             var evaluations = await Task.Run(() =>
             {
                 reader.Refresh();
-                return operations.Select(op => WindowsEvaluator.Evaluate(op, reader)).ToList();
+                var pass = reader.ForEvaluationPass(); // 1.0 F0 (F0-02): each GPU driver's report read once for the whole list
+                return operations.Select(op => WindowsEvaluator.Evaluate(op, pass)).ToList();
             });
             for (var i = 0; i < Rows.Count; i++)
             {

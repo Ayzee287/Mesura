@@ -103,18 +103,31 @@ public static class RunJournal
         return new ParsedRunJournal(header, entries, torn);
     }
 
+    /// <summary>1.0 F3 (F3-05): the step detail's words for a change kept with <see cref="RecordedChange.LeftForUndo"/>.</summary>
+    public const string LeftForUndoNote = "Undo reads all of it in a new session and puts back what differs.";
+
     /// <summary>
     /// The history record for an interrupted run: every journaled change that isn't already in the run's own record (<paramref name="existing"/>: a
     /// crash can come after the record was written and before the journal was removed), read against the PC now through <paramref name="check"/>.
     /// A change that is back at (or never left) its before-image is dropped: there is nothing to undo. One in place is kept, and so is one that is
     /// neither (changed since, or unreadable), because only undo, with a fresh reading, may decide to leave it. Returns <c>null</c> when nothing is
     /// left to undo; the findings say what was found either way.
+    /// <para>
+    /// 1.0 F3 (F3-05): <paramref name="leftForUndo"/> names the changes whose before-image reading covers less than the change can move (an AMD Anti-Lag or frame-rate-target change whose writer
+    /// record still says Written). Such a change reading as before is not dropped: it is kept marked <see cref="RecordedChange.LeftForUndo"/> (counted with <see cref="RunJournalFindings.Other"/>),
+    /// so Undo can reach the writer's own undo, which reads all of it. Only an interrupted apply is asked; an interrupted undo's changes are recovered as before.
+    /// </para>
     /// </summary>
-    public static SetupRun? Recover(ParsedRunJournal journal, Func<RecordedChange, ChangeState> check, SetupRun? existing, string recoveredUtc, out RunJournalFindings findings)
+    public static SetupRun? Recover(ParsedRunJournal journal, Func<RecordedChange, ChangeState> check, SetupRun? existing, string recoveredUtc, out RunJournalFindings findings,
+        Func<RecordedChange, bool>? leftForUndo = null)
     {
         ArgumentNullException.ThrowIfNull(journal);
         ArgumentNullException.ThrowIfNull(check);
         var recorded = existing?.WindowsSteps.SelectMany(s => s.Changes.Select(c => (s.OperationId, c))).ToHashSet() ?? [];
+        var revert = journal.Header.Operation is "windows-revert" or "undo" or "config-restore";
+
+        // Only an interrupted apply keeps a change left for undo: an interrupted undo's change reading as before was never put back, and the original run's record still holds its undo.
+        var marks = revert ? null : leftForUndo;
         int inPlace = 0, notMade = 0, other = 0, already = 0;
         var kept = new List<(RunJournalEntry Entry, ChangeState State)>();
         foreach (var entry in journal.Entries.Distinct())
@@ -128,6 +141,10 @@ public static class RunJournal
             var state = check(entry.Change);
             switch (state)
             {
+                case ChangeState.NotMade when marks?.Invoke(entry.Change) == true:
+                    other++;
+                    kept.Add((entry with { Change = entry.Change with { LeftForUndo = true } }, ChangeState.Other));
+                    break;
                 case ChangeState.NotMade:
                     notMade++;
                     break;
@@ -148,16 +165,17 @@ public static class RunJournal
             return null;
         }
 
-        var revert = journal.Header.Operation is "windows-revert" or "undo" or "config-restore";
         var steps = kept
             .GroupBy(k => k.Entry.OperationId, StringComparer.OrdinalIgnoreCase)
             .Select(g =>
             {
                 var first = g.First().Entry;
                 var found = g.Count(k => k.State == ChangeState.InPlace);
+                var left = g.Count(k => k.Entry.Change.LeftForUndo);
                 var detail = $"Interrupted: Mesura stopped before this {(revert ? "undo" : "run")} finished. {found} of {g.Count()} change(s) were found in place"
-                    + (found < g.Count() ? "; the others hold another value now or couldn't be read, and undo leaves them alone unless they still hold the value written" : "")
-                    + ".";
+                    + (found + left < g.Count() ? "; the others hold another value now or couldn't be read, and undo leaves them alone unless they still hold the value written" : "")
+                    + "."
+                    + (left > 0 ? $" {left} GPU change(s) read as before at the switch, but the writer's record says the write may have moved the settings beside it; {LeftForUndoNote}" : "");
                 return new WindowsOpOutcome(first.OperationId, first.Name, revert ? WindowsOpStatus.Reverted : WindowsOpStatus.Applied, detail, first.Activation,
                     [.. g.Select(k => k.Entry.Change)]);
             })

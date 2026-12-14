@@ -35,9 +35,18 @@ public sealed class ReleaseWithholdingTests
     }
 
     [Fact]
-    public void Nothing_is_held_back_any_more_so_the_full_and_the_products_catalogs_agree()
+    public void Exactly_the_graphics_operations_not_validated_in_this_version_are_held_back()
     {
-        Assert.Equal(WindowsCatalog.Default.Operations.Count, WindowsCatalog.Full.Operations.Count);
+        // 1.0 P5/P6 (OD-5): built and tested, held back until their hardware procedures pass. Nothing else is held back since 0.7.0. F5-02 (D1): Anti-Lag, validated in 0.6 but written
+        // differently since (journal-first, P2), is not validated in this version and is held back too.
+        var held = WindowsCatalog.Full.Operations.Select(o => o.Id).Except(WindowsCatalog.Default.Operations.Select(o => o.Id)).Order(StringComparer.Ordinal).ToList();
+        var unvalidated = Mesura.Core.GpuControl.GraphicsValidation.Entries.Where(e => !e.ValidatedInThisVersion)
+            .Select(e => e.OperationId).Order(StringComparer.Ordinal).ToList();
+        Assert.Equal(unvalidated, held);
+        Assert.Equal(10, held.Count);
+        Assert.Contains("gpu.amd-anti-lag-on", held);
+        Assert.DoesNotContain(Mesura.Core.GpuControl.GraphicsValidation.Entries, e => e.ValidatedInThisVersion);   // no graphics writer is validated in this version
+        Assert.All(held, id => Assert.True(WindowsCatalog.IsWithheld(id)));
         Assert.Equal(WindowsCatalog.Default.Presets.Count, WindowsCatalog.Full.Presets.Count);
     }
 

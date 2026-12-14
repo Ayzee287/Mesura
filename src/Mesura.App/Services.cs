@@ -70,8 +70,28 @@ public sealed class Services
 
     public SetupStore Store { get; }
 
+    /// <summary>
+    /// 1.0 F2 (F2-01): Mesura's NVIDIA change records, read now (an unreadable one is <c>null</c>). Used only to word whether a planned change replaces a value set outside Mesura (OD-1); an
+    /// untrustworthy record counts for nothing, and nothing is ever written or undone from this list.
+    /// </summary>
+    public IReadOnlyList<Mesura.Core.GpuControl.NvidiaChangeRecord?> NvidiaRecords()
+    {
+        try
+        {
+            return [.. Store.ListNvidiaChanges().Select(id => Mesura.Core.GpuControl.NvidiaChangeRecord.FromJson(Store.ReadNvidiaChange(id) ?? string.Empty))];
+        }
+        catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException)
+        {
+            Log($"NVIDIA change records could not be read: {e.Message}");
+            return [];
+        }
+    }
+
     /// <summary>NVCleanstall and NVIDIA Profile Inspector, for the NVIDIA steps of a setup.</summary>
     public INvidiaTools Nvidia { get; } = new NvidiaTools();
+
+    /// <summary>Where the NVIDIA profile backup the restore imports is kept: only administrators can change it (2026-12-12).</summary>
+    public INvidiaBackupVault NvidiaBackups { get; } = new ProtectedNvidiaBackups();
 
     /// <summary>Whether Mesura starts in the tray at sign-in (shared by the tray menu and the window).</summary>
     public StartupEntry Startup { get; }
@@ -190,7 +210,8 @@ public sealed class Services
     /// <summary>What a setup runs with: the shared installer, configurator, store and NVIDIA tools.</summary>
     public SetupContext SetupContext(ConfigBundleFile? bundle) => new(
         Installer, Apps.Catalog ?? AppCatalog.Default, WindowsCatalog.Catalog ?? Mesura.Core.Windows.WindowsCatalog.Default, Windows, Store, Nvidia,
-        () => DateTimeOffset.UtcNow, bundle, Reader.Refresh, ReadBattery: () => Reader.HasBattery, RestorePoints: RestorePoints, ConfirmDriverInstall: ConfirmDriverInstall);
+        () => DateTimeOffset.UtcNow, bundle, Reader.Refresh, ReadBattery: () => Reader.HasBattery, RestorePoints: RestorePoints, ConfirmDriverInstall: ConfirmDriverInstall,
+        NvidiaBackups: NvidiaBackups);
 
     /// <summary>
     /// The separate confirmation before Install is pressed in NVCleanstall (the owner's condition): the user sees the restore point, the profile backup, the tweaks NVCleanstall has ticked and the state
@@ -263,13 +284,23 @@ public sealed class Services
     public RecoveryReport RecoverInterrupted()
     {
         Reader.Refresh(); // the PC as it is now, not as a reading from before the crash
-        var report = RunRecovery.Recover(Store, Windows.Check, RunRecovery.ProcessIsAlive, () => DateTimeOffset.UtcNow);
+        var report = RunRecovery.Recover(Store, Windows.Check, RunRecovery.ProcessIsAlive, () => DateTimeOffset.UtcNow, SystemWriteLock.Shared);
+        if (report.Deferred is { } deferred)
+        {
+            Log(deferred); // 1.0 F0 (F0-03): another Mesura change holds the write lock; nothing was read, and the next pass looks again
+            return report;
+        }
+
         foreach (var run in report.Recovered)
         {
             var f = run.Findings;
             Log($"Unfinished run {run.RunId} ({run.Operation}): {f.InPlace} change(s) in place, {f.Other} can't be told, {f.NotMade} never made, {f.AlreadyRecorded} already recorded"
                 + (run.Torn ? "; the journal's last line was cut off" : "")
                 + (run.Record is { } record ? $"; recorded as {record.Id}." : "; nothing to undo."));
+            foreach (var vendor in run.Vendor ?? [])
+            {
+                Log($"  {vendor.Vendor} change {vendor.RecordId}: {vendor.Outcome}. {vendor.Note}"); // 1.0 F0 (F0-05)
+            }
         }
 
         foreach (var problem in report.Problems)
@@ -330,6 +361,42 @@ public sealed class Services
 
         _pendingActivation ??= LoadPendingActivation();
         return _pendingActivation.TryGetValue(operationId, out var activation) ? activation : null;
+    }
+
+    /// <summary>
+    /// 1.0 F1 (F1-02): the drift and condition findings of the GPU settings and graphics tokens Mesura changed and still owns, from the whole history and one fresh evaluation pass. Only reads;
+    /// call it off the UI thread (a GPU setting is read through Mesura's command line). Unreadable history records are skipped, as Activity shows them as unreadable.
+    /// </summary>
+    public IReadOnlyList<Mesura.Core.Windows.DriftFinding> ReadDriftFindings()
+    {
+        var runs = new List<SetupRun>();
+        foreach (var id in Store.ListRuns())
+        {
+            try
+            {
+                if (Store.ReadRunRecord(id) is { } json)
+                {
+                    runs.Add(SetupRun.FromJson(json));
+                }
+            }
+            catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or System.Text.Json.JsonException or FormatException)
+            {
+                // skipped: Activity shows it as unreadable
+            }
+        }
+
+        if (Mesura.Core.Windows.DriftFindings.Owned(runs).Count == 0)
+        {
+            return []; // no Mesura-owned GPU or token change: nothing to read, no finding
+        }
+
+        var findings = Mesura.Core.Windows.DriftFindings.From(runs, Reader.ForEvaluationPass(), WindowsCatalog.Catalog);
+        foreach (var finding in findings)
+        {
+            Log($"Drift finding ({finding.Code}, run {finding.RunId}): {finding.English}");
+        }
+
+        return findings;
     }
 
     private IReadOnlyDictionary<string, Activation> LoadPendingActivation()

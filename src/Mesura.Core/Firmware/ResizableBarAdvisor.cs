@@ -136,7 +136,11 @@ public static partial class ResizableBarAdvisor
         {
             if (isAmd && driver?.Enabled is false)
             {
-                return new(name, BarVerdict.DriverSwitchOff, layers, "The memory window is large, but the AMD driver's SmartAccess Memory switch is off. Turning it on is the one part Mesura can do (a preview first; it never touches the BIOS).", [], driver.Supported is true);
+                // F5-02 (owner decision D1): Mesura's own write of the switch is held back until HW-A3 passes; until then the answer points to AMD Software and never offers the write.
+                return Mesura.Core.GpuControl.GraphicsValidation.CommandLineWriteHeldBack(Mesura.Core.Windows.GpuSetting.Amd, Mesura.Core.Windows.GpuSetting.SmartAccessMemory)
+                    ? new(name, BarVerdict.DriverSwitchOff, layers, "The memory window is large, but the AMD driver's SmartAccess Memory switch is off. Turning it on is the one part left, in AMD Software: "
+                        + "Mesura's own write of it is held back in this build until it is validated on a real Radeon (HW-A3, OD-5); nothing in the BIOS needs to change.", [], false)
+                    : new(name, BarVerdict.DriverSwitchOff, layers, "The memory window is large, but the AMD driver's SmartAccess Memory switch is off. Turning it on is the one part Mesura can do (a preview first; it never touches the BIOS).", [], driver.Supported is true);
             }
 
             return new(name, BarVerdict.Enabled, layers, $"On: the memory window ({Mb(window!.Value)}) is about the size of the card's memory ({Mb(vram)}).", [], false);

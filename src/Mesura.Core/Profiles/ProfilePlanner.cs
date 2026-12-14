@@ -54,14 +54,46 @@ public static class PlanReason
     public const string GpuDriver = "gpu-driver";
 
     /// <summary>
+    /// The GPU the setting belongs to is not the one games run on (1.0 P1, G-01): for example a Radeon integrated GPU beside an NVIDIA card that runs the games. Not for this PC.
+    /// </summary>
+    public const string GpuRoleNotGaming = "gpu-role-not-gaming";
+
+    /// <summary>Which graphics adapter games run on could not be established on this PC, so a GPU setting is not applied to any of them (1.0 P1). Not for this PC.</summary>
+    public const string GpuRoleUnknown = "gpu-role-unknown";
+
+    /// <summary>The driver doesn't report which Anti-Lag level is selected, so the original Anti-Lag is not turned on blind (1.0 P1, G-01). Can't tell.</summary>
+    public const string GpuLevelUnreadable = "gpu-level-unreadable";
+
+    /// <summary>1.0 P6, policy 11 §3: more than one display is active, so no single driver frame limit is right. Not for this PC (now).</summary>
+    public const string DisplayMulti = "display-multi";
+
+    /// <summary>1.0 P6: variable refresh is not on for the display (or for any display, for Windows' switch). Not for this PC (now).</summary>
+    public const string DisplayNotVrr = "display-not-vrr";
+
+    /// <summary>1.0 P6: the display is driven by another adapter than the gaming GPU (a hybrid with the panel on the integrated GPU). Not for this PC.</summary>
+    public const string GpuRoleDisplayMismatch = "gpu-role-display-mismatch";
+
+    /// <summary>1.0 P6: the display runs below the highest refresh rate Windows offers, so no cap is worked out for it. Not for this PC (now).</summary>
+    public const string DisplayRefreshBelowMax = "display-refresh-below-max";
+
+    /// <summary>1.0 P6 (R-N5): NVIDIA's current global profile is not the Base Profile, so a Base Profile value would not apply. Not for this PC (now).</summary>
+    public const string NvidiaGlobalNotBase = "nvidia-global-profile-not-base";
+
+    /// <summary>
+    /// 1.0 F0 (F4-01): a Windows switch has no entry, so Windows' own default applies, and that default is not known for this Windows build (it is known only for builds it was observed
+    /// on, <see cref="Mesura.Core.Windows.TokenDefaults"/>). Nothing is written on a guess. Can't tell.
+    /// </summary>
+    public const string TokenDefaultUnknown = "token-default-unknown";
+
+    /// <summary>
     /// Whether a code means that the hardware or its driver says no ("not supported"), as opposed to something simply not being on this PC ("not for this PC"). Neither is an
     /// error, and neither is said in the other's words.
     /// </summary>
     public static bool MeansUnsupported(string? code) => code is EffectUnsupported or AdapterDriver or GpuDriver;
 
     /// <summary>
-    /// The interface's string key for the adapter and graphics codes of 0.7 (<c>Reason.NoAdapter.ethernet</c>...), or <c>null</c> for any other code. One place, so the list of settings
-    /// and the plan of Optimization say the same thing.
+    /// The interface's string key for the adapter and graphics codes of 0.7 (<c>Reason.NoAdapter.ethernet</c>...) and the GPU role codes of 1.0, or <c>null</c> for any other code. One place, so
+    /// the list of settings and the plan of Optimization say the same thing.
     /// </summary>
     public static string? AdapterReasonKey(string? code) => code switch
     {
@@ -69,6 +101,15 @@ public static class PlanReason
         AdapterDriver => "Reason.AdapterDriver",
         GpuNone => "Reason.NoGpu",
         GpuDriver => "Reason.GpuDriver",
+        GpuRoleNotGaming => "Reason.GpuNotGaming",
+        GpuRoleUnknown => "Reason.GpuRoleUnknown",
+        GpuLevelUnreadable => "Reason.GpuLevelUnreadable",
+        DisplayMulti => "Reason.DisplayMulti",
+        DisplayNotVrr => "Reason.DisplayNotVrr",
+        GpuRoleDisplayMismatch => "Reason.GpuRoleDisplayMismatch",
+        DisplayRefreshBelowMax => "Reason.DisplayRefreshBelowMax",
+        NvidiaGlobalNotBase => "Reason.NvidiaGlobalNotBase",
+        TokenDefaultUnknown => "Reason.TokenDefaultUnknown",
         _ when code.StartsWith(AdapterNonePrefix, StringComparison.Ordinal) => "Reason.NoAdapter." + code[AdapterNonePrefix.Length..],
         _ when code.StartsWith(AdapterMakerPrefix, StringComparison.Ordinal) => "Reason.OtherMaker." + code[AdapterMakerPrefix.Length..],
         _ => null,
@@ -253,7 +294,7 @@ public static class ProfilePlanner
             case OperationState.Blocked:
                 return Not(EntryState.CantTell, evaluation.ReasonCode ?? PlanReason.Blocked, detail);
             case OperationState.Unknown:
-                return Not(EntryState.CantTell, PlanReason.Unread, detail);
+                return Not(EntryState.CantTell, evaluation.ReasonCode ?? PlanReason.Unread, detail);
             case OperationState.Manual or OperationState.Observation:
                 return Not(EntryState.Unsupported, PlanReason.NotApplicable, detail);
             case OperationState.PendingRestart:

@@ -136,10 +136,10 @@ public sealed class AcceptanceReviewTests
     {
         // Windows catalog schema 3 since the 2026-10-24 quality pass (TCP settings, network impact, benefit); 4 since 0.2.0
         // (binary values, per-adapter settings, tool-backed settings, a stated level, sources); 5 since the 0.4 audit (impact is
-        // one of eight groups, new hardware requirements).
-        Assert.Equal(5, WindowsCatalog.CurrentSchema);
+        // one of eight groups, new hardware requirements); 6 since 1.0 (token settings, GPU settings with a value, display requirements; a schema 5 copy is still used).
+        Assert.Equal(6, WindowsCatalog.CurrentSchema);
         Assert.Equal(2, AppCatalog.CurrentSchema);
-        Assert.Contains("\"schemaVersion\": 5", WindowsCatalog.BuiltInJson(), StringComparison.Ordinal);
+        Assert.Contains("\"schemaVersion\": 6", WindowsCatalog.BuiltInJson(), StringComparison.Ordinal);
         Assert.Contains("\"schemaVersion\": 2", AppCatalog.BuiltInJson(), StringComparison.Ordinal);
         Assert.True(WindowsCatalog.Default.Operations.Count >= 99);
 

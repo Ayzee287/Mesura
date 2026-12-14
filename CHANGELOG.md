@@ -1,6 +1,23 @@
 # Changelog
 
-## 0.9.0 (candidate, not released)
+## 1.0.0
+
+Graphics, a protected NVIDIA profile backup, and one installer for both languages. Writers that real hardware has not checked are held back in this release; the hardware checks in `docs/graphics-1.0.md` are still open. 1.0.0-rc1 was the release candidate (built locally, never published); 1.0.0 replaces it when installed over it.
+
+- **Held-back writers can't be switched on in the released build.** In 1.0.0-rc1 `MESURA_EXPERIMENTAL` could make a held-back writer reachable. Since 1.0.0 only a Debug build, or a validation build made on purpose (`-p:MesuraValidationBuild=true`), reads it. The installed Release build ignores it, and nothing is lifted by it (owner, 2026-12-14, OD-5).
+- **Held back by what it writes, not only by name.** The audit before publication found that an edited catalog copy, which Mesura uses when it runs without administrator rights, could declare a held-back Windows token or GPU driver write under another id. The catalog now refuses such an entry, the engine refuses any operation that uses a held-back writer before it reads, journals or writes anything, and the NVIDIA Base Profile writer refuses a held-back write itself, as the AMD writer already did. Undo of an earlier change is unchanged. Hardware-accelerated GPU scheduling is not affected: it is an ordinary registry setting released in 0.x (owner decision G3), unchanged since 0.9.0.
+
+- **Graphics page and `mesura gpu graphics [--json]`, read only.** They show which graphics card games run on (its role), and the graphics settings Mesura can read on it.
+- **Graphics writers are held back until real hardware has checked them** (owner decision OD-5):
+  - NVIDIA Base Profile power mode, Low Latency, shader cache and variable refresh rate;
+  - AMD Anti-Lag, Smart Access Memory, FreeSync and frame rate target (D1);
+  - Windows' variable refresh rate and windowed game optimisations.
+
+  They aren't offered on the page, in a level, in a saved setup or from the command line. A change an earlier version made can still be undone. Per-game NVIDIA settings are read only (Q-1).
+- **The NVIDIA profile backup is kept where only administrators can change it, and checked before it is put back.** A backup that was changed, replaced or damaged is refused before NVIDIA Profile Inspector starts, and so is one made by an earlier Mesura. The file stays in the setup's folder, and `docs/nvidia-profile.md` says how to put it back by hand. What is put back is unchanged: every profile, game profiles included. The check after an import reads the driver only as administrator.
+- **One installer, English and Russian.** `Mesura-<version>-x64.msi` shows its wizard in Russian when the user's Windows language settings are Russian, and in English otherwise. Windows Installer chooses by its user language ID; in the Sandbox it followed the user's regional format. There is no separate `-ru.msi` any more. The app's own language is unchanged: it follows Windows' display language unless one is chosen in Settings.
+
+## 0.9.0 (2026-11-26)
 
 Reference and Maximum expansion: one planner for every place a level is applied, a policy for two-die Ryzen X3D processors, new catalog settings and retirements, and recomposed levels (owner's decisions of 2026-11-25 and 2026-11-26, vault D054 to D059).
 

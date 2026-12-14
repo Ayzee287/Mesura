@@ -26,6 +26,19 @@ public sealed class ProfileDecisionsTests
 
     private static OptimizationProfile Reference => Profiles.ById("recommended-gaming")!;
 
+    // F5-02 (owner decision D1): Anti-Lag is held back until HW-A1 passes for this version's write. The decided composition of the levels (the target) is in the full catalog and
+    // profiles; the shipped ones (Catalog, Profiles above) leave it out. The Anti-Lag tests below plan the target, with a model of the driver; the shipped writer refuses (Setup tests).
+    private static readonly WindowsCatalog TargetCatalog = WindowsCatalog.Full;
+
+    private static OptimizationProfile MaximumTarget => OptimizationProfiles.Full.ById("maximum-performance")!;
+
+    private static OptimizationProfile ReferenceTarget => OptimizationProfiles.Full.ById("recommended-gaming")!;
+
+    private static PlanningContext TargetContext(HardwareProfile hardware, FakeWindows pc) => PlanningContext.Reading(TargetCatalog, hardware, pc) with { Profiles = OptimizationProfiles.Full };
+
+    private static ProfilePlan PlanTarget(OptimizationProfile profile, FakeWindows pc, HardwareProfile hardware) =>
+        ProfilePlanner.Plan(profile, TargetCatalog, hardware, pc, id => TargetCatalog.ById(id) is { } op ? WindowsEvaluator.Evaluate(op, pc) : null);
+
     // ---- stand-ins -------------------------------------------------------------------------------------------------------------------------------------------
 
     private static AdapterPropertyReading Enum(string keyword, string current, string[] registry, string[] display) =>
@@ -48,7 +61,7 @@ public sealed class ProfileDecisionsTests
         AdapterKind.Ethernet, true, true, Props(Enum("*SpeedDuplex", "0", ["0", "6"], ["Auto Negotiation", "1.0 Gbps Full Duplex"])),
         new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase), null);
 
-    private static GpuFeatureReading Radeon(bool enabled, int? level = 0) => new(GpuAvailability.Available, "AMD Radeon RX 9070 XT", 0, true, enabled, level, null);
+    private static GpuFeatureReading Radeon(bool enabled, int? level = 0) => new(GpuAvailability.Available, "AMD Radeon RX 9070 XT", 0, true, enabled, level, null, GpuTarget.Gaming);
 
     private static HardwareProfile Hardware(GpuMaker gpu, params NetworkProfile[] network) => new(
         new WindowsPlatform(26100, "Professional", "24H2", true), DeviceForm.Desktop, new PowerPlatform(false, false, true),
@@ -67,8 +80,13 @@ public sealed class ProfileDecisionsTests
     {
         Assert.Equal(["recommended-gaming", "maximum-performance"], Profiles.Profiles.Select(p => p.Id));
 
-        // AMD Anti-Lag: Maximum performance only, a default entry, for a Radeon.
-        var antiLag = Maximum.Entries.Single(e => e.OperationId == "gpu.amd-anti-lag-on");
+        // AMD Anti-Lag: Maximum performance only, a default entry, for a Radeon: the target composition (the full catalog). F5-02 (owner decision D1): it is held back until HW-A1 passes
+        // for this version's write, so the level this build ships has no Anti-Lag entry and its preset does not name it.
+        Assert.DoesNotContain(Maximum.Entries, e => e.OperationId == "gpu.amd-anti-lag-on");
+        Assert.DoesNotContain("gpu.amd-anti-lag-on", Catalog.PresetById("maximum-performance")!.OperationIds);
+        Assert.Contains("gpu.amd-anti-lag-on", TargetCatalog.PresetById("maximum-performance")!.OperationIds);
+        Assert.DoesNotContain(ReferenceTarget.Entries, e => e.OperationId == "gpu.amd-anti-lag-on");
+        var antiLag = MaximumTarget.Entries.Single(e => e.OperationId == "gpu.amd-anti-lag-on");
         Assert.Equal(EntryRole.Default, antiLag.Role);
         Assert.Equal("amd", antiLag.When!.Gpu);
         Assert.True(antiLag.SideEffects, "the driver turns Chill off while it is on: the entry shows its cost");
@@ -112,12 +130,12 @@ public sealed class ProfileDecisionsTests
     {
         foreach (var id in NetworkPresets.Append("gpu.amd-anti-lag-on"))
         {
-            var op = Catalog.ById(id)!;
+            var op = TargetCatalog.ById(id)!;
             Assert.True(op.Basis is ValueBasis.Documented or ValueBasis.Verified or ValueBasis.MakerDocumented, $"{id} is {op.Basis}");
             Assert.Equal(OperationBenefit.Unverified, op.Evidence);   // no measurement exists, so none is claimed
             Assert.DoesNotContain("faster", op.Description, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("boost your", op.Description, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("No gain is claimed", Maximum.Entries.Single(e => e.OperationId == id).Why, StringComparison.Ordinal);
+            Assert.Contains("No gain is claimed", MaximumTarget.Entries.Single(e => e.OperationId == id).Why, StringComparison.Ordinal);
         }
     }
 
@@ -131,14 +149,25 @@ public sealed class ProfileDecisionsTests
               "windows": [ "gpu.hardware-scheduling-on", "gpu.amd-anti-lag-on", "network.preset-intel-wifi" ] }
             """;
 
-        var profile = Mesura.Core.Setup.SetupProfile.Parse(json, Mesura.Core.Apps.AppCatalog.Default, Catalog);
+        // F5-02 (owner decision D1): read with the catalog this build ships, the held-back Anti-Lag is kept aside (shown as held back, never applied); the rest resolves as before.
+        var shipped = Mesura.Core.Setup.SetupProfile.Parse(json, Mesura.Core.Apps.AppCatalog.Default, Catalog);
+        Assert.Equal(["gpu.amd-anti-lag-on"], shipped.HeldBackWindows);
+        Assert.DoesNotContain("gpu.amd-anti-lag-on", shipped.Windows);
+        var shippedResolution = shipped.ResolveWindows(PlanningContext.Reading(Catalog, Hardware(GpuMaker.Amd, new NetworkProfile("Ethernet", AdapterKind.Ethernet, "Realtek", true)),
+            Pc(Radeon(false), RealtekEthernet())));
+        Assert.DoesNotContain(shippedResolution.Operations, o => o.Id == "gpu.amd-anti-lag-on");
+        Assert.Contains(shippedResolution.Operations, o => o.Id == "network.preset-realtek-ethernet");
+
+        // The target composition (the full catalog, as with the AMD switch on): the file resolves as it did before D1.
+        var profile = Mesura.Core.Setup.SetupProfile.Parse(json, Mesura.Core.Apps.AppCatalog.Default, TargetCatalog);
         Assert.Equal(["recommended-gaming", "maximum-performance"], profile.WindowsPresets);
+        Assert.Empty(profile.HeldBackWindows);
 
         // 0.9 (owner, 2026-11-25; until then a preset's whole list was applied and a single operation always as named, decision O1 of 2026-11-03): on a Radeon
         // desktop with a Realtek Ethernet card and no Wi-Fi adapter, the setup resolves to Maximum as planned for this PC.
         var pc = Pc(Radeon(false), RealtekEthernet());
         var hardware = Hardware(GpuMaker.Amd, new NetworkProfile("Ethernet", AdapterKind.Ethernet, "Realtek", true));
-        var resolution = profile.ResolveWindows(PlanningContext.Reading(Catalog, hardware, pc));
+        var resolution = profile.ResolveWindows(TargetContext(hardware, pc));
         var resolved = resolution.Operations.Select(o => o.Id).ToList();
 
         Assert.Equal(["recommended-gaming"], resolution.SetAside);                 // both levels named: Maximum, which holds all of Reference but its plan
@@ -155,7 +184,7 @@ public sealed class ProfileDecisionsTests
         Assert.Equal(resolved.Count, resolved.Distinct().Count());
 
         // On an NVIDIA PC the named Anti-Lag entry is left out too, with its reason.
-        var nvidia = profile.ResolveWindows(PlanningContext.Reading(Catalog, Hardware(GpuMaker.Nvidia, new NetworkProfile("Ethernet", AdapterKind.Ethernet, "Realtek", true)), Pc(null, RealtekEthernet())));
+        var nvidia = profile.ResolveWindows(TargetContext(Hardware(GpuMaker.Nvidia, new NetworkProfile("Ethernet", AdapterKind.Ethernet, "Realtek", true)), Pc(null, RealtekEthernet())));
         Assert.DoesNotContain(nvidia.Operations, o => o.Id == "gpu.amd-anti-lag-on");
         Assert.Contains(nvidia.Skipped, e => e.OperationId == "gpu.amd-anti-lag-on" && e.Reason == "hardware.gpu.amd");
     }
@@ -312,9 +341,9 @@ public sealed class ProfileDecisionsTests
         var pc = Pc(Radeon(false));
         var hardware = Hardware(GpuMaker.Amd);
 
-        Assert.Contains("gpu.amd-anti-lag-on", Plan(Maximum, pc, hardware).OperationIds);
-        Assert.DoesNotContain("gpu.amd-anti-lag-on", Plan(Reference, pc, hardware).OperationIds);
-        Assert.Null(Plan(Reference, pc, hardware).Entry("gpu.amd-anti-lag-on"));
+        Assert.Contains("gpu.amd-anti-lag-on", PlanTarget(MaximumTarget, pc, hardware).OperationIds);
+        Assert.DoesNotContain("gpu.amd-anti-lag-on", PlanTarget(ReferenceTarget, pc, hardware).OperationIds);
+        Assert.Null(PlanTarget(ReferenceTarget, pc, hardware).Entry("gpu.amd-anti-lag-on"));
     }
 
     [Fact]
@@ -322,19 +351,64 @@ public sealed class ProfileDecisionsTests
     {
         var radeon = Hardware(GpuMaker.Amd);
 
-        Assert.Equal(EntryState.Applied, Plan(Maximum, Pc(Radeon(true)), radeon).Entry("gpu.amd-anti-lag-on")!.State);
+        Assert.Equal(EntryState.Applied, PlanTarget(MaximumTarget, Pc(Radeon(true)), radeon).Entry("gpu.amd-anti-lag-on")!.State);
 
-        var next = Plan(Maximum, Pc(Radeon(false, level: 1)), radeon).Entry("gpu.amd-anti-lag-on")!;
+        var next = PlanTarget(MaximumTarget, Pc(Radeon(false, level: 1)), radeon).Entry("gpu.amd-anti-lag-on")!;
         Assert.Equal(EntryState.CantTell, next.State);
         Assert.Equal(PlanReason.Blocked, next.Reason);
         Assert.Contains("Anti-Lag Next", next.Detail, StringComparison.Ordinal);
 
-        var nvidia = Plan(Maximum, Pc(GpuFeatureReading.None(GpuAvailability.NoAdapter)), Hardware(GpuMaker.Nvidia)).Entry("gpu.amd-anti-lag-on")!;
+        var nvidia = PlanTarget(MaximumTarget, Pc(GpuFeatureReading.None(GpuAvailability.NoAdapter)), Hardware(GpuMaker.Nvidia)).Entry("gpu.amd-anti-lag-on")!;
         Assert.Equal(EntryState.Unsupported, nvidia.State);
         Assert.Equal("hardware.gpu.amd", nvidia.Reason);
 
-        Assert.Equal(EntryState.CantTell, Plan(Maximum, Pc(GpuFeatureReading.None(GpuAvailability.Unreadable)), radeon).Entry("gpu.amd-anti-lag-on")!.State);
-        Assert.Equal(EntryState.Unsupported, Plan(Maximum, Pc(Radeon(false) with { Supported = false }), radeon).Entry("gpu.amd-anti-lag-on")!.State);
+        Assert.Equal(EntryState.CantTell, PlanTarget(MaximumTarget, Pc(GpuFeatureReading.None(GpuAvailability.Unreadable)), radeon).Entry("gpu.amd-anti-lag-on")!.State);
+        Assert.Equal(EntryState.Unsupported, PlanTarget(MaximumTarget, Pc(Radeon(false) with { Supported = false }), radeon).Entry("gpu.amd-anti-lag-on")!.State);
+    }
+
+    /// <summary>
+    /// 1.0 P1, G-01 (field PC 2026-11-06, ASUS ROG G513IM: Radeon iGPU + RTX 3060 Laptop): 0.9 planned Maximum's Anti-Lag there as "can't tell, unread". It is now "not for this PC" because games
+    /// run on the NVIDIA card, "not for this PC" when the gaming adapter can't be established, and, on a gaming Radeon whose driver gives no level, "can't tell" with its own reason. The hardware
+    /// condition (gpu: amd) still holds on such a hybrid: the role decides. Models only; the real laptop is HW-R2.
+    /// </summary>
+    [Fact]
+    public void G01_Anti_Lag_on_a_hybrid_whose_games_run_on_nvidia_is_not_for_this_pc_with_the_role_reason_and_an_unread_level_has_its_own()
+    {
+        var hybrid = new HardwareProfile(
+            new WindowsPlatform(26100, "Professional", "24H2", true), DeviceForm.Portable, new PowerPlatform(true, false, true),
+            new CpuProfile("AMD Ryzen 7 4800H", CpuMaker.Amd, 8, 16, false), 16UL << 30,
+            [new GpuProfile("AMD Radeon(TM) Graphics", GpuMaker.Amd, 0x1002, 0x1636, "31.0.21921.1000", true), new GpuProfile("NVIDIA GeForce RTX 3060 Laptop GPU", GpuMaker.Nvidia, 0x10DE, 0x2560, "32.0.15.6094", false)],
+            [], []);
+        var igpu = new GpuFeatureReading(GpuAvailability.Available, "AMD Radeon(TM) Graphics", 0, true, true, null, null, GpuTarget.NotGaming, "Games here run on NVIDIA GeForce RTX 3060 Laptop GPU.");
+
+        var notGaming = PlanTarget(MaximumTarget, Pc(igpu), hybrid).Entry("gpu.amd-anti-lag-on")!;
+        Assert.Equal(EntryState.Unsupported, notGaming.State);
+        Assert.Equal(PlanReason.GpuRoleNotGaming, notGaming.Reason);
+        Assert.NotEqual(PlanReason.Unread, notGaming.Reason);
+        Assert.False(notGaming.Included);
+        Assert.DoesNotContain("gpu.amd-anti-lag-on", PlanTarget(MaximumTarget, Pc(igpu), hybrid).OperationIds);
+
+        var unknown = PlanTarget(MaximumTarget, Pc(igpu with { Target = GpuTarget.Unknown }), hybrid).Entry("gpu.amd-anti-lag-on")!;
+        Assert.Equal(EntryState.Unsupported, unknown.State);
+        Assert.Equal(PlanReason.GpuRoleUnknown, unknown.Reason);
+
+        var radeon = Hardware(GpuMaker.Amd);
+        var levelUnread = PlanTarget(MaximumTarget, Pc(Radeon(false, level: null)), radeon).Entry("gpu.amd-anti-lag-on")!;
+        Assert.Equal(EntryState.CantTell, levelUnread.State);
+        Assert.Equal(PlanReason.GpuLevelUnreadable, levelUnread.Reason);
+
+        // The single Radeon desktop the owner validated in 0.6 keeps its plan.
+        Assert.Contains("gpu.amd-anti-lag-on", PlanTarget(MaximumTarget, Pc(Radeon(false)), radeon).OperationIds);
+    }
+
+    [Fact]
+    public void The_new_gpu_reasons_are_said_as_not_for_this_pc_and_can_be_worded()
+    {
+        Assert.False(PlanReason.MeansUnsupported(PlanReason.GpuRoleNotGaming));
+        Assert.False(PlanReason.MeansUnsupported(PlanReason.GpuRoleUnknown));
+        Assert.Equal("Reason.GpuNotGaming", PlanReason.AdapterReasonKey(PlanReason.GpuRoleNotGaming));
+        Assert.Equal("Reason.GpuRoleUnknown", PlanReason.AdapterReasonKey(PlanReason.GpuRoleUnknown));
+        Assert.Equal("Reason.GpuLevelUnreadable", PlanReason.AdapterReasonKey(PlanReason.GpuLevelUnreadable));
     }
 
     // ---- GPU scheduling is offered, not applied ---------------------------------------------------------------------------------------------------------------
@@ -362,11 +436,11 @@ public sealed class ProfileDecisionsTests
     {
         var pc = Pc(Radeon(false), RealtekEthernet());
         var hardware = Hardware(GpuMaker.Amd, new NetworkProfile("Ethernet", AdapterKind.Ethernet, "Realtek", true));
-        var ops = Plan(Maximum, pc, hardware).OperationIds.Where(id => id.StartsWith("network.preset-", StringComparison.Ordinal) || id == "gpu.amd-anti-lag-on").Select(id => Catalog.ById(id)!).ToList();
+        var ops = PlanTarget(MaximumTarget, pc, hardware).OperationIds.Where(id => id.StartsWith("network.preset-", StringComparison.Ordinal) || id == "gpu.amd-anti-lag-on").Select(id => TargetCatalog.ById(id)!).ToList();
         Assert.Equal(2, ops.Count);
         var before = pc.Adapters![0];
 
-        var configurator = new WindowsConfigurator(pc, pc);
+        var configurator = HeldBackEngine.Unguarded(pc, pc);
         var applied = configurator.Apply(ops, TestContext.Current.CancellationToken);
 
         Assert.All(applied, o => Assert.Equal(WindowsOpStatus.Applied, o.Status));

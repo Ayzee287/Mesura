@@ -35,7 +35,7 @@ needs administrator rights; the **export** (a backup, and the read-back after an
 |---|---|---|
 | a folder only administrators can change (Program Files) | started as it is | started as it is, on a protected copy of the profile file |
 | a folder programs running as the user can change (per-user winget) | first with the user's own **unelevated** token (the desktop shell's, as winget is run); if that gives nothing, or an empty list (which an unelevated read is not trusted to say), a **verified copy** run elevated | a **verified copy**, elevated, on a protected copy of the profile file |
-| (Mesura not elevated) | started as it is, with the user's own rights | started as it is (NVPI then asks Windows for what it needs) |
+| (Mesura not elevated) | started as it is, with the user's own rights (a read; not for the setup's backup, see below) | **refused** since 2026-12-12: an import runs only elevated, on a checked copy |
 
 A **verified copy** (`ProfileInspectorStager`): the file is not run where it is. It is opened once with writers blocked (`FileShare.Read`: nothing can replace or change it while it is read), its bytes are
 written into a new folder only administrators can write to (`ProtectedToolFolder`, `%ProgramData%\MesuraTools\nvpi-*`, an explicit access list that does not inherit) **while being hashed**, and the copy
@@ -50,6 +50,32 @@ folder; the message says in plain words that it cannot be confirmed as the offic
 The driver package that NVIDIA's installer is downloaded to had the same problem in the other direction: a plain `%ProgramData%\Mesura\drivers` is **not** a protected folder (Windows grants
 `BUILTIN\Users` the right to create files in the subfolders of ProgramData, measured), so the elevated download would have been refused. It now goes into `%ProgramData%\MesuraTools\drivers`, made with
 the same explicit access list.
+
+## The NVIDIA profile backup and its restore (2026-12-12)
+
+**The weakness.** The setup backs up the user's NVIDIA profiles before the driver step and merge-imports them after it, elevated. Until 2026-12-12 the restore imported the backup from the run's history folder (`%LOCALAPPDATA%\Mesura\Setup\history\<run>\files\`), which any program the user runs can change. A file replaced while the setup waited for the driver (often over a restart) was imported into the driver with administrator rights, and the read-back check, made against that same file, passed. A probe test reproduced it; the probe wasn't kept.
+
+**The fix, fail-closed** (`ProtectedNvidiaBackups`, `NvidiaTools.ExportTrusted`, `ImportCheck`):
+- **Export.** The backup is exported only by NVIDIA Profile Inspector running elevated from a folder only administrators can change: its protected install, or a verified copy (above). The user-token export isn't used for the backup: its output file sits where the user's programs can write.
+- **Kept.** The exported bytes go to `%ProgramData%\MesuraTools\nvidia-backups\<run>\profiles.nip`. Its integrity record goes beside it, in `integrity.json`: schema, run, length and SHA-256. Both are in `ProtectedToolFolder`'s explicit, non-inheriting access list. Writing to that folder needs administrator rights, so the record is protected by where it is, not by being next to the file. A backup that can't be kept fails the step, and nothing restorable is left behind.
+- **Checked before the import.** Any failure refuses the restore before NVIDIA Profile Inspector starts:
+  - Mesura is elevated.
+  - No folder from the drive down to the run's folder is a reparse point (junction, symbolic link), and none can be changed by a non-administrator (`ProgramFolderTrust.Why`).
+  - Neither file is a reparse point. Each has a trusted owner and no untrusted write, delete, permission or ownership right (`ProgramFolderTrust.FileWhy`).
+  - The record is well formed and names this run.
+  - The length and SHA-256 match the file, read once with writers blocked.
+- **No swap between check and use.** The import gets the checked bytes' length and SHA-256. `ProfileInspectorStager.StageImportFile` copies the file with writers blocked into a fresh protected folder, hashing as it writes. It deletes the copy and starts nothing when the copy differs. NVIDIA Profile Inspector reads only that copy. The path checked and the path imported are both under administrator-only folders, and the bytes imported are bound to the bytes checked.
+- **No fallback.** The history copy is never imported. A refused restore is not retried another way. Nothing is partly imported: the import runs once, on the whole checked file, or not at all.
+- **Earlier backups** (no record in the protected folder) are refused with their own reason. The file is left as it is and never moved into the protected folder as if checked. The manual way back is in `docs/nvidia-profile.md`.
+- **Not elevated.** The backup, the restore and the profile import are refused (previously they ran with the user's own rights). Mesura normally starts elevated (D029).
+
+**What it does not change.** What is put back is the whole export as before: every profile, program and setting, game profiles included (OD-1, `docs/graphics-1.0.md` §8.1).
+
+**What remains.**
+- An administrator, or malware already running as one, can still forge the file and its record. That is outside what Mesura can defend (see below).
+- The read-back after an import (restore and profile import) used to export with the user's token first. With NVPI in a per-user folder, a file a user's program put there could confirm an import that didn't take (a false "checked"). Fixed 2026-12-12: the read-back uses the same administrator-only route as the backup (`NvidiaTools.ExportTrusted`). Tests: `SetupWorkflowRunnerTests.The_restores_check_reads_the_driver_through_the_trusted_route_...`, `..._still_passes_when_the_import_took_...`, `The_profile_imports_check_reads_the_driver_through_the_trusted_route_...`.
+- Protected backups stay in `%ProgramData%\MesuraTools\nvidia-backups` per run; nothing prunes them yet.
+- The Windows-level checks (real access lists, a standard-user program trying to change or replace the kept copy) run only elevated: `NvidiaElevatedRealWindowsTests`, Sandbox scenario `nvpi-elevated`.
 
 ## What `ProgramFolderTrust` decides
 
@@ -113,4 +139,5 @@ rights and the whole path through a real UAC prompt (it needs a test PC or VM); 
 - `ProgramFolderTrustTests`: a real overwrite in a per-user folder; Program Files and System32 protected; a missing folder untrusted.
 - `NvidiaToolTrustTests`: elevated refuses a tool in a user-writable folder, not-elevated allows it.
 - `CatalogFilesTests`: elevated Mesura ignores an edited (or broken) Windows or apps catalog.
+- `ProtectedNvidiaBackupsTests`, `SetupWorkflowRunnerTests` (backup and restore), `NvidiaProfileInspectorLaunchTests` (checked import copy, administrator-only backup export): a replaced, changed, resized or damaged backup or record, a junction, a user-owned file and a backup from an earlier Mesura are each refused before NVIDIA Profile Inspector starts (2026-12-12).
 - `UpdateStagerTests`, `UpdateApplierTests`: see above.

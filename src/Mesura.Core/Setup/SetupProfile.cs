@@ -46,6 +46,13 @@ public sealed record SetupProfile(
     /// </summary>
     public IReadOnlyList<string> RetiredWindows { get; init; } = [];
 
+    /// <summary>
+    /// 1.0 F5 (F5-03): Windows operations the file names that this build holds back now (<see cref="WindowsCatalog.IsHeldBack"/>: built, not yet validated on real hardware, and their
+    /// experimental switch is off), such as a graphics setting saved while the switch was on. Kept out of <see cref="Windows"/>, so they are never applied, and listed so the preview says
+    /// so with the reason; never silently dropped. Written back by <see cref="ToJson"/>, so saving the setup again keeps them for a build that offers them.
+    /// </summary>
+    public IReadOnlyList<string> HeldBackWindows { get; init; } = [];
+
     /// <summary>Every package the profile installs, bundles first then single apps, each once, in that order.</summary>
     public IReadOnlyList<AppPackage> ResolveApps(AppCatalog catalog)
     {
@@ -125,7 +132,7 @@ public sealed record SetupProfile(
     public string ToJson() => JsonSerializer.Serialize(
         new ProfileFile(FileKind, CurrentSchema, Name, Description.Length > 0 ? Description : null,
             Apps.Count > 0 ? [.. Apps] : null, Bundles.Count > 0 ? [.. Bundles] : null, ConfigBundle,
-            ConfigApps.Count > 0 ? [.. ConfigApps] : null, Windows.Count > 0 ? [.. Windows] : null,
+            ConfigApps.Count > 0 ? [.. ConfigApps] : null, Windows.Count + HeldBackWindows.Count > 0 ? [.. Windows, .. HeldBackWindows] : null,
             WindowsPresets.Count > 0 ? [.. WindowsPresets] : null,
             Nvidia is { } nvidia
                 ? new NvidiaEntry([.. nvidia.Components], [.. nvidia.Tweaks], nvidia.InterruptPolicy, nvidia.InterruptPriority,
@@ -179,7 +186,10 @@ public sealed record SetupProfile(
         // that is neither in the catalog nor retired is still an error (a typo, or a file from a newer or edited version).
         var retired = named.Where(w => windowsCatalog.ById(w) is null && WindowsCatalog.Retired.ById(w) is not null)
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var windows = named.Where(w => !retired.Contains(w, StringComparer.OrdinalIgnoreCase)).ToList();
+        // 1.0 F5 (F5-03): an operation this build holds back (saved while its experimental switch was on) is set aside the same way, with its own reason; never an error, never applied.
+        var heldBack = named.Where(w => windowsCatalog.ById(w) is null && !retired.Contains(w, StringComparer.OrdinalIgnoreCase) && WindowsCatalog.IsHeldBack(w))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var windows = named.Where(w => !retired.Contains(w, StringComparer.OrdinalIgnoreCase) && !heldBack.Contains(w, StringComparer.OrdinalIgnoreCase)).ToList();
         if (windows.FirstOrDefault(w => windowsCatalog.ById(w) is null) is { } badOp)
         {
             throw new FormatException($"The profile names Windows operation '{badOp}', which is not in the Windows catalog.");
@@ -219,7 +229,7 @@ public sealed record SetupProfile(
             throw new FormatException("The profile selects nothing: give it 'apps', 'bundles', a 'configBundle', 'windows', 'windowsPresets' or 'nvidia'.");
         }
 
-        return new SetupProfile(file.Name, file.Description ?? "", apps, bundles, bundlePath, configApps, windows, windowsPresets, nvidia) { RetiredWindows = retired };
+        return new SetupProfile(file.Name, file.Description ?? "", apps, bundles, bundlePath, configApps, windows, windowsPresets, nvidia) { RetiredWindows = retired, HeldBackWindows = heldBack };
     }
 
     /// <summary>

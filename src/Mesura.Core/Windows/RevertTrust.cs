@@ -6,7 +6,7 @@ namespace Mesura.Core.Windows;
 /// service name or task path would write wherever the file says. So an undo trusts a record only for the targets the operation named in
 /// the record is <i>declared</i> to change in the catalog the program was built with (or the user's edited one when not elevated):
 /// the same registry value, service, feature, scheduled task, power setting or package. The values to restore still come from the
-/// record (they are the user's own earlier values).
+/// record (they are the user's own earlier values); for a token inside a shared string (1.0 P5) the record must also be self-consistent (<see cref="TokenWrite.IsConsistent"/>).
 /// </summary>
 public static class RevertTrust
 {
@@ -30,7 +30,15 @@ public static class RevertTrust
             ChangeKind.AdapterProperty => operation.AdapterSettings.Any(s => s.Kind == AdapterSettingKind.Property && Same(s.Key, change.Name)),
             ChangeKind.AdapterBinding => operation.AdapterSettings.Any(s => s.Kind == AdapterSettingKind.Binding && Same(s.Key, change.Name)),
             ChangeKind.AdapterPower => operation.AdapterSettings.Any(s => s.Kind == AdapterSettingKind.PowerManagement),
-            ChangeKind.GpuFeature => operation.GpuSettings.Any(g => Same($"{g.Vendor} {g.Feature}", change.Name)),
+            // The record's id must also be one of that maker's writer (1.0 P6): an NVIDIA setting's undo goes to the NVIDIA writer, never an AMD id, and the other way round.
+            ChangeKind.GpuFeature => operation.GpuSettings.Any(g => Same($"{g.Vendor} {g.Feature}", change.Name)
+                && GpuChangeId.IsValid(change.Path) && change.Path!.EndsWith("-gpu-" + WindowsConfigurator.IdWord(g), StringComparison.Ordinal)),
+
+            // 1.0 P5: the token's location and name are declared, and the record is one Mesura could have made (the two raw strings differ only in that token), so a whole-value undo
+            // can't add, drop or change another token: Auto HDR or any other stays as it is.
+            ChangeKind.RegistryToken => RegistryTokenSetting.IsLocation(change.Hive, change.Path, change.Name)
+                && operation.RegistryTokens.Any(t => Same(t.Hive, change.Hive) && Same(t.Path, change.Path) && Same(t.Name, change.Name) && Same(t.Key, change.Token))
+                && TokenWrite.IsConsistent(change.Before, change.After, change.Token, change.TokenBefore, change.TokenAfter, out _),
             ChangeKind.PowerScheme => operation.PowerPlan is not null,
             ChangeKind.PowerSchemeCreated => operation.PowerPlan is { } plan
                 && (Same(plan.SchemeGuid, change.After) || Same(plan.SchemeGuid, change.Before)),

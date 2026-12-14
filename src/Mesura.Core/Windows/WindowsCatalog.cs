@@ -23,9 +23,17 @@ public sealed partial class WindowsCatalog
     /// definitions. 3 since the quality pass of 2026-10-24 (global TCP settings, the network impact, an operation's
     /// benefit): a schema 2 build refuses a schema 3 copy, and this build sets a schema 2 edited copy aside the same way.
     /// 4 since 0.2.0 (binary values, per-adapter registry settings, tool-backed system settings, a stated level, sources):
-    /// the same rule holds between 3 and 4.
+    /// the same rule holds between 3 and 4. 6 since 1.0 (2026-12, P7): token settings inside a shared string (<c>registryToken</c>), GPU settings with a value (NVIDIA's Base Profile, AMD's
+    /// frame rate target, SAM, FreeSync) and the display requirements of the variable-refresh set. A schema 5 build refuses a schema 6 copy; unlike the earlier steps, this build still uses a
+    /// schema 5 edited copy (<see cref="OldestUsableSchema"/>): schema 6 only adds primitives, and every schema 5 entry means the same here.
     /// </summary>
-    public const int CurrentSchema = 5;
+    public const int CurrentSchema = 6;
+
+    /// <summary>
+    /// The oldest schema of an edited copy this build uses (1.0 P7). An older copy is set aside, as before (<c>CatalogFiles</c>); a schema 5 copy is read as it is, because schema 6 changed no
+    /// schema 5 primitive, so a user's edits made with 0.8 or 0.9 keep working, and the operations it lacks are named (<c>CatalogFiles.NewSinceCopied</c>).
+    /// </summary>
+    public const int OldestUsableSchema = 5;
     public const string FileName = "windows.catalog.json";
 
     /// <summary>The categories of the Debloat page (bundled apps, AI features) and its generated startup entries; Tweaks leaves them out.</summary>
@@ -49,7 +57,71 @@ public sealed partial class WindowsCatalog
     /// collection) was held back through 0.6 because its writes had run only against a stand-in; on 2026-11-07 the owner released it as individually selectable advanced settings, with the
     /// real-adapter testing to come for the whole app at once. The mechanism stays so a future unfinished entry can be held back the same way (see <see cref="Experimental"/>).
     /// </summary>
-    private static readonly HashSet<string> WithheldOperations = new(StringComparer.OrdinalIgnoreCase);
+    /// <remarks>
+    /// 1.0 P5 (2026-11-27): the two Windows graphics token operations are held back until their write is validated on a real Windows installation (HW-W1; OD-5: only
+    /// hardware-validated writers ship). They are built and tested, still read by undo (<see cref="WithheldById"/>), and switched on for that validation only with
+    /// <c>MESURA_EXPERIMENTAL=windows-graphics-tokens</c>.
+    /// </remarks>
+    /// <remarks>
+    /// 1.0 P6 (2026-11-27): the NVIDIA and AMD operations of Reference and Maximum are held back the same way, each maker on its own switch (OD-5: validation is per maker), until their
+    /// hardware procedures pass (HW-N1–N5 and HW-N4 for NVIDIA; HW-A2–A5 and HW-A4 for AMD). <see cref="Mesura.Core.GpuControl.GraphicsValidation"/> holds each one's status.
+    /// </remarks>
+    private static readonly Dictionary<string, string> WithheldOperations = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["display.windowed-optimizations-on"] = Experimental.WindowsGraphicsTokens,
+        ["display.windows-vrr-on"] = Experimental.WindowsGraphicsTokens,
+        ["gpu.nvidia-power-max"] = Experimental.GraphicsNvidia,
+        ["gpu.nvidia-low-latency-on"] = Experimental.GraphicsNvidia,
+        ["gpu.nvidia-shader-cache-unlimited"] = Experimental.GraphicsNvidia,
+        ["gpu.nvidia-vrr-set"] = Experimental.GraphicsNvidia,
+        // F5-02 (owner decision D1, 2026-12-05): the original Anti-Lag was validated on hardware in 0.6's write order only; 1.0's journal-first order needs HW-A1 again, so it is held back with the
+        // other AMD writers. Maximum keeps it as its intended entry (profiles.json); its records from 0.6 to 0.9 still undo (WithheldById).
+        ["gpu.amd-anti-lag-on"] = Experimental.GraphicsAmd,
+        ["gpu.amd-frtc-vrr-cap"] = Experimental.GraphicsAmd,
+        ["gpu.amd-sam-on"] = Experimental.GraphicsAmd,
+        ["gpu.amd-freesync-on"] = Experimental.GraphicsAmd,
+    };
+
+    /// <summary>
+    /// Guided (read-only) entries that a writing operation replaces (1.0 P7): the guided entry is listed only while none of its replacements is in the catalog, so the settings list never shows
+    /// the same switch twice, and it retires on its own the day its replacement is released (OD-5), with nothing to migrate: a guided entry records no change.
+    /// </summary>
+    private static readonly Dictionary<string, string[]> SupersededGuides = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["display.graphics-defaults"] = ["display.windowed-optimizations-on", "display.windows-vrr-on"],
+    };
+
+    /// <summary>The ids of every operation the build holds back, whether or not its switch is on (for the validation table's tests).</summary>
+    public static IReadOnlyCollection<string> WithheldIds => WithheldOperations.Keys;
+
+    /// <summary>Whether the operation is held back <b>now</b>: built in, and its experimental switch is off. A profile or preset entry naming it is then left out of the product.</summary>
+    public static bool IsHeldBack(string id) => WithheldOperations.TryGetValue(id, out var feature) && !Experimental.Enabled(feature);
+
+    /// <summary>
+    /// 1.0.0 Stable (OD-5 by writer, not only by id): the experimental switch of a held-back writer that <paramref name="op"/> uses while that switch is off, whatever the operation is
+    /// called: a token inside a shared string (the Windows graphics tokens, HW-W1) or a GPU driver setting (NVIDIA, HW-N*; AMD, HW-A*). <c>null</c> when every writer it uses is
+    /// released. Every built-in operation that uses one is held back by id as well; this also keeps an edited catalog copy from reaching the same writer under another id, and the
+    /// engine checks it again before any write (<see cref="WindowsConfigurator"/>). Undo doesn't go through it: a change made while a switch was on is still put back.
+    /// </summary>
+    public static string? HeldBackWriter(WindowsOperation op)
+    {
+        ArgumentNullException.ThrowIfNull(op);
+        if (op.RegistryTokens.Count > 0 && !Experimental.Enabled(Experimental.WindowsGraphicsTokens))
+        {
+            return Experimental.WindowsGraphicsTokens;
+        }
+
+        foreach (var setting in op.GpuSettings)
+        {
+            var feature = setting.IsNvidia ? Experimental.GraphicsNvidia : Experimental.GraphicsAmd;
+            if (!Experimental.Enabled(feature))
+            {
+                return feature;
+            }
+        }
+
+        return null;
+    }
 
     private static readonly HashSet<string> WithheldPresets = new(StringComparer.OrdinalIgnoreCase);
 
@@ -71,6 +143,15 @@ public sealed partial class WindowsCatalog
     /// or applied; an undo of a history record an earlier version wrote still needs to know what those operations declared (<see cref="RevertTrust"/>).
     /// </summary>
     public static WindowsCatalog Retired => BuiltInRetired.Value;
+
+    /// <summary>Whether this build holds the operation back from the product (built in, but neither listed nor applied unless its experimental switch is on).</summary>
+    public static bool IsWithheld(string id) => WithheldOperations.ContainsKey(id);
+
+    /// <summary>
+    /// A held-back operation as the built-in catalog declares it (<c>null</c> for any other id): undoing a change it made while its switch was on still needs to know what it declares
+    /// (<see cref="RevertTrust"/>), whether or not the switch is on now.
+    /// </summary>
+    public static WindowsOperation? WithheldById(string id) => IsWithheld(id) ? Full.ById(id) : null;
 
     public IReadOnlyList<WindowsOperation> Operations { get; }
 
@@ -101,11 +182,10 @@ public sealed partial class WindowsCatalog
     /// <exception cref="FormatException">The text is not a valid Windows catalog; the message names the entry.</exception>
     public static WindowsCatalog Parse(string json) => Parse(json, includeWithheld: false);
 
-    /// <param name="includeWithheld">Keep the entries 0.5.5 holds back (also kept when <see cref="Experimental"/> switches the adapter tuning on).</param>
+    /// <param name="includeWithheld">Keep the entries the build holds back (an entry is also kept when its <see cref="Experimental"/> switch is on).</param>
     public static WindowsCatalog Parse(string json, bool includeWithheld)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(json);
-        includeWithheld |= Experimental.Enabled(Experimental.NetworkAdapterTuning);
         CatalogFile? file;
         try
         {
@@ -130,12 +210,17 @@ public sealed partial class WindowsCatalog
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in file.Operations ?? [])
         {
-            if (!includeWithheld && entry.Id is { } entryId && WithheldOperations.Contains(entryId))
+            if (!includeWithheld && entry.Id is { } entryId && WithheldOperations.TryGetValue(entryId, out var feature) && !Experimental.Enabled(feature))
             {
                 continue;
             }
 
             var op = ToOperation(entry);
+            if (!includeWithheld && HeldBackWriter(op) is { } heldWriter)
+            {
+                throw new FormatException($"Operation '{op.Id}' uses a writer this build holds back until it is validated on real hardware ({heldWriter}); a catalog can't reach it under another id.");
+            }
+
             if (!ids.Add(op.Id))
             {
                 throw new FormatException($"Operation id '{op.Id}' appears more than once.");
@@ -144,10 +229,13 @@ public sealed partial class WindowsCatalog
             operations.Add(op);
         }
 
+        // 1.0 P7: a guided entry gives way to the writing operation that replaces it, once that operation is in this catalog.
+        operations.RemoveAll(o => o.Observation is not null && SupersededGuides.TryGetValue(o.Id, out var replacements) && replacements.Any(ids.Contains));
+
         var presets = new List<WindowsPreset>();
         foreach (var p in file.Presets ?? [])
         {
-            if (!includeWithheld && p.Id is { } presetId && WithheldPresets.Contains(presetId))
+            if (!includeWithheld && !Experimental.Enabled(Experimental.NetworkAdapterTuning) && p.Id is { } presetId && WithheldPresets.Contains(presetId))
             {
                 continue;
             }
@@ -157,8 +245,9 @@ public sealed partial class WindowsCatalog
                 throw new FormatException($"Preset id '{p.Id}' is missing or appears more than once.");
             }
 
-            var members = p.Operations ?? [];
-            var optional = p.Optional ?? [];
+            // 1.0 P6: a preset that names a held-back operation lists it only while the operation itself is in this catalog (its switch on, or the full catalog of the tests).
+            var members = (p.Operations ?? []).Where(id => ids.Contains(id) || !WithheldOperations.ContainsKey(id)).ToList();
+            var optional = (p.Optional ?? []).Where(id => ids.Contains(id) || !WithheldOperations.ContainsKey(id)).ToList();
             if (optional.FirstOrDefault(id => members.Contains(id, StringComparer.OrdinalIgnoreCase)) is { } both)
             {
                 throw new FormatException($"Preset '{p.Id}' names '{both}' both as an operation and as optional.");
@@ -261,6 +350,7 @@ public sealed partial class WindowsCatalog
                 : new ScheduledTaskSetting(t.Path, t.Enabled ?? throw new FormatException(Where($"task '{t.Path}' needs 'enabled'.")))).ToList();
 
         var registryEach = (e.RegistryEach ?? []).Select(r => ToRegistryEach(r, Where)).ToList();
+        var registryToken = (e.RegistryToken ?? []).Select(r => ToRegistryToken(r, Where)).ToList();
 
         var system = (e.System ?? []).Select(t =>
             t.Kind is null || t.Name is null || t.Value is null || !SystemSetting.IsAllowed(t.Kind, t.Name, t.Value)
@@ -290,7 +380,8 @@ public sealed partial class WindowsCatalog
             : null;
 
         var applyParts = (registry.Count > 0 || registryEach.Count > 0 ? 1 : 0) + (system.Count > 0 ? 1 : 0) + (appx.Count > 0 ? 1 : 0) + (services.Count > 0 ? 1 : 0) + (features.Count > 0 ? 1 : 0) + (power is null ? 0 : 1)
-            + (powerSettings.Count > 0 ? 1 : 0) + (tasks.Count > 0 ? 1 : 0) + (tcp.Count > 0 ? 1 : 0) + ((e.Adapter ?? []).Count > 0 ? 1 : 0) + ((e.Gpu ?? []).Count > 0 ? 1 : 0);
+            + (powerSettings.Count > 0 ? 1 : 0) + (tasks.Count > 0 ? 1 : 0) + (tcp.Count > 0 ? 1 : 0) + ((e.Adapter ?? []).Count > 0 ? 1 : 0) + ((e.Gpu ?? []).Count > 0 ? 1 : 0)
+            + (registryToken.Count > 0 ? 1 : 0);
         var kinds = (applyParts > 0 ? 1 : 0) + (manual is null ? 0 : 1) + (observe is null ? 0 : 1);
         if (kinds != 1)
         {
@@ -316,7 +407,12 @@ public sealed partial class WindowsCatalog
             "proedition" => DeviceRequirement.ProEdition,
             "ram16gb" => DeviceRequirement.Ram16Gb,
             "hybridcpu" => DeviceRequirement.HybridCpu,
-            _ => throw new FormatException(Where($"unknown requirement '{r}' (noBattery, noModernStandby, proEdition, ram16Gb or hybridCpu).")),
+            "singledisplay" => DeviceRequirement.SingleDisplay,
+            "displayongaminggpu" => DeviceRequirement.DisplayOnGamingGpu,
+            "vrractive" => DeviceRequirement.VrrActive,
+            "refreshatmax" => DeviceRequirement.RefreshAtMax,
+            "anyvrractive" => DeviceRequirement.AnyVrrActive,
+            _ => throw new FormatException(Where($"unknown requirement '{r}' (noBattery, noModernStandby, proEdition, ram16Gb, hybridCpu, singleDisplay, displayOnGamingGpu, vrrActive, refreshAtMax or anyVrrActive).")),
         }).Distinct().ToList();
 
         var impact = e.Impact?.ToLowerInvariant() switch
@@ -388,22 +484,89 @@ public sealed partial class WindowsCatalog
         var gpu = new List<GpuSetting>();
         foreach (var g in e.Gpu ?? [])
         {
-            if (g.Vendor is null || g.Feature is null || g.Enabled is null || !GpuSetting.IsAllowed(g.Vendor, g.Feature))
+            var candidate = g.Vendor is null || g.Feature is null || g.Enabled is null ? null
+                : new GpuSetting(g.Vendor.ToLowerInvariant(), g.Feature.ToLowerInvariant(), g.Enabled.Value, g.Value);
+            if (candidate is null || !GpuSetting.IsAllowed(candidate))
             {
-                throw new FormatException(Where($"gpu switch '{g.Vendor} {g.Feature}' isn't one Mesura writes (amd antilag: the original Anti-Lag, level 0)."));
+                throw new FormatException(Where($"gpu setting '{g.Vendor} {g.Feature}' = '{g.Value ?? (g.Enabled is true ? "on" : "off")}' isn't one Mesura writes "
+                    + "(amd antilag on/off; amd frtc vrr-cap, sam, freesync on; nvidia power-mode PREFER_MAX, low-latency 1, shader-cache-size UNLIMITED, frame-limit vrr-cap, vsync FORCEON)."));
             }
 
-            gpu.Add(new GpuSetting(g.Vendor.ToLowerInvariant(), g.Feature.ToLowerInvariant(), g.Enabled.Value));
+            var allowed = GpuSetting.Allowed.First(a => a.Vendor == candidate.Vendor && a.Feature == candidate.Feature && a.Enabled == candidate.Enabled
+                && string.Equals(a.Value, candidate.Value, StringComparison.OrdinalIgnoreCase));
+            gpu.Add(allowed);
         }
+
+        CheckGpuOperation(gpu, requires, Where);
 
         if (gpu.Count > 0 && (adapter.Count > 0 || applyParts0(registry, registryEach, system, appx, services, features, power, powerSettings, tasks, tcp) > 0))
         {
             throw new FormatException(Where("a GPU operation holds only GPU switches; make the rest a second operation."));
         }
 
+        if (registryToken.Count > 0 && (gpu.Count > 0 || adapter.Count > 0 || effect is not null
+            || applyParts0(registry, registryEach, system, appx, services, features, power, powerSettings, tasks, tcp) > 0))
+        {
+            throw new FormatException(Where("a token operation holds only registryToken settings; make the rest a second operation."));
+        }
+
+        if (registryToken.GroupBy(t => t.Key, StringComparer.OrdinalIgnoreCase).Any(g => g.Count() > 1))
+        {
+            throw new FormatException(Where("a token is set once per operation."));
+        }
+
         return new WindowsOperation(e.Id, e.Name, e.Category ?? "Other", e.Description, risk, activation, e.MinBuild, e.MaxBuild,
             e.Limitations ?? "", e.Source ?? "", registry, services, features, power, powerSettings, tasks, manual, observe, requires,
-            impact, e.Summary ?? "", tcp, benefit, basis, level, registryEach, system, sources, appx, effect, adapter, gpu);
+            impact, e.Summary ?? "", tcp, benefit, basis, level, registryEach, system, sources, appx, effect, adapter, gpu, registryToken);
+    }
+
+    /// <summary>The conditions of policy 11 §3 an operation with a worked-out cap (or NVIDIA's V-Sync) must declare, so the engine checks them at the plan and again at the write.</summary>
+    private static readonly DeviceRequirement[] VrrSetRequirements =
+        [DeviceRequirement.SingleDisplay, DeviceRequirement.DisplayOnGamingGpu, DeviceRequirement.VrrActive, DeviceRequirement.RefreshAtMax];
+
+    /// <summary>
+    /// 1.0 P6: the rules of a GPU operation the single settings can't express. One maker per operation. A cap worked out from the display needs every condition of the variable-refresh set. NVIDIA's
+    /// V-Sync exists only beside NVIDIA's frame limit at the cap, after it, in the same operation (policy 11 §3: both or neither; never V-Sync without the cap, never a global V-Sync on its own), and
+    /// FreeSync is a display setting that needs the one display on the gaming GPU.
+    /// </summary>
+    private static void CheckGpuOperation(List<GpuSetting> gpu, List<DeviceRequirement> requires, Func<string, string> where)
+    {
+        if (gpu.Count == 0)
+        {
+            return;
+        }
+
+        if (gpu.Select(g => g.Vendor).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1)
+        {
+            throw new FormatException(where("a GPU operation sets one maker's settings."));
+        }
+
+        if (gpu.GroupBy(g => g.Feature, StringComparer.OrdinalIgnoreCase).Any(f => f.Count() > 1))
+        {
+            throw new FormatException(where("a GPU setting is set once per operation."));
+        }
+
+        if (gpu.Any(g => g.Computed) && !VrrSetRequirements.All(requires.Contains))
+        {
+            throw new FormatException(where("a frame limit worked out from the display needs singleDisplay, displayOnGamingGpu, vrrActive and refreshAtMax (policy 11 §3)."));
+        }
+
+        var vsync = gpu.FindIndex(g => g.IsNvidia && g.Feature == "vsync");
+        var limit = gpu.FindIndex(g => g.IsNvidia && g.Feature == "frame-limit");
+        if (vsync >= 0 && (limit < 0 || limit > vsync))
+        {
+            throw new FormatException(where("NVIDIA's V-Sync is set only after the frame limit at the cap, in the same operation (policy 11 §3)."));
+        }
+
+        if (limit >= 0 && vsync < 0)
+        {
+            throw new FormatException(where("NVIDIA's frame limit at the cap goes with V-Sync on in the same operation (policy 11 §3: both or neither)."));
+        }
+
+        if (gpu.Any(g => g.Feature == GpuSetting.FreeSync) && !(requires.Contains(DeviceRequirement.SingleDisplay) && requires.Contains(DeviceRequirement.DisplayOnGamingGpu)))
+        {
+            throw new FormatException(where("FreeSync is set on the one display the gaming GPU drives: it needs singleDisplay and displayOnGamingGpu."));
+        }
     }
 
     private static int applyParts0(List<RegistrySetting> registry, List<RegistryEachSetting> registryEach, List<SystemSetting> system, List<AppxSetting> appx, List<ServiceSetting> services,
@@ -650,6 +813,27 @@ public sealed partial class WindowsCatalog
         return new RegistryEachSetting(r.Hive, r.PathPattern, r.Name, kind, value, r.AbsentMatches ?? false, r.Where?.SubkeyExists, skip?.Name, skip?.Value);
     }
 
+    /// <summary>
+    /// A token inside a shared string (1.0 P5): only the locations, keys and values <see cref="RegistryTokenSetting.Allowed"/> lists. Auto HDR is named in its own refusal, because it is
+    /// shown as a fact and never written (OD-4).
+    /// </summary>
+    private static RegistryTokenSetting ToRegistryToken(RegistryTokenEntry r, Func<string, string> where)
+    {
+        if (string.Equals(r.Key, RegistryTokenSetting.AutoHdr, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new FormatException(where("Auto HDR is shown as a fact only and never written (OD-4)."));
+        }
+
+        if (!RegistryTokenSetting.IsAllowed(r.Hive, r.Path, r.Name, r.Key, r.Value))
+        {
+            throw new FormatException(where($@"registry token '{r.Hive}\{r.Path}\{r.Name}: {r.Key}' = '{r.Value}' isn't one Mesura writes "
+                + $@"({RegistryTokenSetting.WindowedOptimizations} or {RegistryTokenSetting.VariableRefreshRate} = 1 in HKCU\{RegistryTokenSetting.DirectXPath}\{RegistryTokenSetting.DirectXValue})."));
+        }
+
+        var key = RegistryTokenSetting.Allowed.Keys.First(k => string.Equals(k, r.Key, StringComparison.OrdinalIgnoreCase));
+        return new RegistryTokenSetting("HKCU", RegistryTokenSetting.DirectXPath, RegistryTokenSetting.DirectXValue, key, r.Value!);
+    }
+
     [GeneratedRegex(@"^[0-9a-fA-F]{2}(,[0-9a-fA-F]{2})*$", RegexOptions.CultureInvariant)]
     private static partial Regex HexBytes();
 
@@ -666,9 +850,12 @@ public sealed partial class WindowsCatalog
         PowerPlanEntry? PowerPlan, List<PowerSettingEntry>? PowerSettings, List<TaskEntry>? Tasks, ManualEntry? Manual, ObserveEntry? Observe,
         List<string?>? Requires = null, string? Impact = null, string? Summary = null, List<TcpEntry>? Tcp = null, string? Benefit = null, string? ValueBasis = null,
         string? Level = null, List<RegistryEachEntry>? RegistryEach = null, List<SystemEntry>? System = null, List<string>? Sources = null,
-        List<AppxEntry>? Appx = null, EffectEntry? Effect = null, List<AdapterEntry>? Adapter = null, List<GpuEntry>? Gpu = null);
+        List<AppxEntry>? Appx = null, EffectEntry? Effect = null, List<AdapterEntry>? Adapter = null, List<GpuEntry>? Gpu = null,
+        List<RegistryTokenEntry>? RegistryToken = null);
 
-    internal sealed record GpuEntry(string? Vendor, string? Feature, bool? Enabled);
+    internal sealed record RegistryTokenEntry(string? Hive, string? Path, string? Name, string? Key, string? Value);
+
+    internal sealed record GpuEntry(string? Vendor, string? Feature, bool? Enabled, string? Value = null);
 
     internal sealed record AdapterEntry(string? Property, string? Binding, string? PowerManagement, string? RegistryValue, string? DisplayValue, bool? Maximize, bool? Enabled,
         List<string>? Kinds, List<string>? Vendors);

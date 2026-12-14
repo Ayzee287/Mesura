@@ -86,7 +86,8 @@ public sealed record AmdGpuReport(
     AmdFeature RadeonSuperResolution,
     int? SuperResolutionSharpness,
     AmdTessellation? Tessellation,
-    IReadOnlyList<string> Problems);
+    IReadOnlyList<string> Problems,
+    int? FrameRateTargetFps = null);
 
 /// <summary>The whole reading: whether ADLX was there, which versions, and each GPU.</summary>
 public sealed record AmdAdlxReport(AmdAvailability Availability, string? DllVersion, string? AskedVersion, IReadOnlyList<AmdGpuReport> Gpus, string? Failure, string? HybridGraphics, IReadOnlyList<AmdDisplayReport> Displays);
@@ -292,6 +293,21 @@ public static class AmdGpuReader
             }
         }
 
+        // The frame-rate target itself (1.0 P4, IADLX3DFrameRateTargetControl::GetFPS, slot 6), read only.
+        int? frameRateFps = null;
+        if (frameRate.Supported is true && services3d is not null && services3d.FrameRateTargetControl(gpu) is { Value: { } frtcObject })
+        {
+            using (frtcObject)
+            {
+                var fps = frtcObject.Int(6);
+                frameRateFps = fps.Ok ? fps.Value : null;
+                if (!fps.Ok)
+                {
+                    problems.Add($"Frame rate target: {fps.Result}");
+                }
+            }
+        }
+
         AmdTessellation? tessellation = null;
         if (services3d is not null)
         {
@@ -312,7 +328,7 @@ public static class AmdGpuReader
         return new(index, GetText(gpu.Name(), "Name"), GetText(gpu.VendorId(), "VendorId"), GetText(gpu.DeviceId(), "DeviceId"), GetText(gpu.RevisionId(), "RevisionId"), GetText(gpu.SubSystemId(), "SubSystemId"),
             GetText(gpu.PnpString(), "PNP string"), Get(gpu.TotalVramMb(), "VRAM"), GetText(gpu.VramType(), "VRAM type"), bios.Ok ? bios.Value.Version : null, Get(gpu.GpuType(), "GPU type"),
             Get(gpu.IsExternal(), "IsExternal"), Get(gpu.UniqueId(), "UniqueId"), antiLag, antiLagLevel, chill, boost, sharpening, enhanced, frameRate, sam, support, metrics,
-            vsync, vsyncMode, superResolution, sharpness, tessellation, problems);
+            vsync, vsyncMode, superResolution, sharpness, tessellation, problems, frameRateFps);
     }
 
     /// <summary>Every display ADLX lists, with the display features read for each. Read only; the EDID is not read.</summary>

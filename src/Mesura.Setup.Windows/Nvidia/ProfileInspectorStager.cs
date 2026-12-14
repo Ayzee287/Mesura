@@ -114,15 +114,24 @@ public sealed class ProfileInspectorStager(Func<string>? createFolder = null, IR
 
     /// <summary>
     /// Copies the profile file to import into <paramref name="folder"/> (one only administrators can write to), reading the user's file once through a handle that blocks writers, so what the
-    /// elevated tool imports is what was read here and not whatever the file is a moment later.
+    /// elevated tool imports is what was read here and not whatever the file is a moment later. The bytes copied must be the ones <paramref name="check"/> names (2026-12-12): the length and
+    /// SHA-256 are compared on the copy as it is written, and a copy that differs is removed and refused, so nothing but the checked file can reach the import.
     /// </summary>
     /// <returns>The copy's path, or the reason it couldn't be made.</returns>
-    public (string? Path, string? Error) StageImportFile(string folder, string nipPath)
+    public (string? Path, string? Error) StageImportFile(string folder, string nipPath, ImportCheck check)
     {
+        ArgumentNullException.ThrowIfNull(check);
         try
         {
             var target = Path.Combine(folder, "import.nip");
-            CopyHashed(nipPath, target, MaxImportBytes);
+            var sha = CopyHashed(nipPath, target, MaxImportBytes);
+            var length = new FileInfo(target).Length;
+            if (!check.Matches(length, sha))
+            {
+                File.Delete(target);
+                return (null, $"The profile file {nipPath} isn't the file Mesura checked (its size or SHA-256 differs), so it wasn't imported and nothing was changed.");
+            }
+
             return (target, null);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)

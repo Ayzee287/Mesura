@@ -39,4 +39,35 @@ public sealed partial class SetupStore
             : [];
 
     private string GpuPath(string id) => Path.Combine(GpuFolder, Regex.Replace(id, @"[^0-9A-Za-z._-]", "_") + ".json");
+
+    // The NVIDIA driver-setting changes (1.0 P3): the same rule (written durably before the driver is touched), in a folder of their own so the AMD list and its records stay as they were.
+
+    public string NvidiaFolder => Path.Combine(Root, "gpu-nvidia");
+
+    /// <summary>Writes (or replaces) an NVIDIA change record, <c>gpu-nvidia\&lt;id&gt;.json</c>, atomically and durably.</summary>
+    public string WriteNvidiaChange(string id, string json)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+        var path = NvidiaPath(id);
+#pragma warning disable RS0030 // The setup component's one file writer: its own NVIDIA change records (class remarks).
+        Directory.CreateDirectory(NvidiaFolder);
+#pragma warning restore RS0030
+        WriteDurably(path, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(json));
+        return path;
+    }
+
+    /// <summary>The text of an NVIDIA change record, or <c>null</c> when there is none by that id.</summary>
+    public string? ReadNvidiaChange(string id)
+    {
+        var path = NvidiaPath(id);
+        return File.Exists(path) ? File.ReadAllText(path) : null;
+    }
+
+    /// <summary>The ids of the recorded NVIDIA changes, newest first.</summary>
+    public IReadOnlyList<string> ListNvidiaChanges() =>
+        Directory.Exists(NvidiaFolder)
+            ? [.. Directory.EnumerateFiles(NvidiaFolder, "*.json").Select(Path.GetFileNameWithoutExtension).OfType<string>().OrderDescending(StringComparer.Ordinal)]
+            : [];
+
+    private string NvidiaPath(string id) => Path.Combine(NvidiaFolder, Regex.Replace(id, @"[^0-9A-Za-z._-]", "_") + ".json");
 }

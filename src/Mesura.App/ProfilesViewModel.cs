@@ -19,6 +19,9 @@ namespace Mesura.App;
 public sealed record StepLine(string Tone, string Text, string? Technical = null, string? AppId = null, string? AppName = null)
 {
     public bool HasTechnical => !string.IsNullOrEmpty(Technical);
+
+    /// <summary>What a screen reader names the line's list item: its text, never the record's members (1.0 F3, F3-05 check).</summary>
+    public override string ToString() => Text;
 }
 
 /// <summary>One step of a profile (apps, app settings, Windows settings, what's left), with its lines.</summary>
@@ -105,6 +108,7 @@ public sealed class ProfilesViewModel : Observable, IPageState
 {
     private const string SavedOnPrefix = "Saved from a PC by Mesura on ";
     private readonly Services _services;
+    private readonly WindowsStateModel? _state;
     private readonly Action<string?> _openActivity;
     private bool _busy;
     private ProfilePlan? _plan;
@@ -116,10 +120,12 @@ public sealed class ProfilesViewModel : Observable, IPageState
     private CancellationTokenSource? _cancel;
     private ProfileCapture? _capture;
 
-    public ProfilesViewModel(Services services, Action<string?> openActivity)
+    /// <param name="state">1.0 F2 (F2-01): the shared reading of the settings, so the confirmation can say when a change replaces an NVIDIA value set outside Mesura (OD-1).</param>
+    public ProfilesViewModel(Services services, Action<string?> openActivity, WindowsStateModel? state = null)
     {
         _services = services;
         _openActivity = openActivity;
+        _state = state;
         Save = new AsyncCommand(ReadForSaveAsync, () => !_busy && Ready, Fail);
         ConfirmSave = new AsyncCommand(WriteProfileAsync, () => !_busy && _capture is not null, Fail);
         CancelSave = new RelayCommand(() =>
@@ -444,7 +450,7 @@ public sealed class ProfilesViewModel : Observable, IPageState
                 var p = ProfileRunner.Plan(profile, folder, _services.Apps.Catalog!, _services.Installer, Planning(hardware), _services.Store);
                 // As another account, the settings step is skipped (it would write that account's files), so it isn't
                 // previewed against them either.
-                return (p, sameUser ? ProfileRunner.PreviewConfig(p) : [], p.Windows.Select(op => WindowsEvaluator.Evaluate(op, _services.Reader)).ToList());
+                return (p, sameUser ? ProfileRunner.PreviewConfig(p) : [], p.Windows.Select(op => WindowsEvaluator.Evaluate(op, _services.Reader.ForEvaluationPass())).ToList());
             });
             _plan = plan;
             _folder = folder;
@@ -570,6 +576,8 @@ public sealed class ProfilesViewModel : Observable, IPageState
 
         winLines.AddRange(plan.NotHere.Select(e => new StepLine(Tone.Muted, $"{(e.Operation is { } op ? Loc.Name(op) : e.OperationId)} · {Loc.Reason(e)}", e.Detail)));
         winLines.AddRange(plan.Retired.Select(id => new StepLine(Tone.Muted, Loc.Format("Profiles.Retired", id))));
+        // 1.0 F5 (F5-03): an operation saved while its experimental switch was on, held back in this build: named, with why, and skipped.
+        winLines.AddRange(plan.HeldBack.Select(id => new StepLine(Tone.Muted, Loc.Format("Profiles.HeldBack", WindowsCatalog.WithheldById(id) is { } op ? Loc.Name(op) : id))));
         var toApply = winLines.Count(l => l.Tone == Tone.Accent);
         var presets = plan.Profile.WindowsPresets.Select(p => _services.WindowsCatalog.Catalog?.PresetById(p) is { } preset ? Loc.Name(preset) : p).ToList();
         Steps.Add(new ProfileStep("3", Loc.Get("Profiles.StepWindows"),
@@ -617,8 +625,10 @@ public sealed class ProfilesViewModel : Observable, IPageState
             return;
         }
 
+        // 1.0 F2 (F2-01, OD-1): the same line Optimize's confirmation has, from the latest reading of these entries.
+        var outside = _state is null ? null : RunActions.OutsideValueNote(plan.Windows.Select(op => _state.Row(op.Id)).OfType<SettingRow>());
         if (!ConfirmDialog.Ask(Loc.Format("Profiles.ConfirmTitle", plan.Profile.Name), Loc.Get("Profiles.ConfirmMessage"),
-                [Loc.Get("Profiles.StepApps"), Loc.Get("Profiles.StepSettings"), Loc.Get("Profiles.StepWindows")], Loc.Get("Profiles.ConfirmNote"),
+                [Loc.Get("Profiles.StepApps"), Loc.Get("Profiles.StepSettings"), Loc.Get("Profiles.StepWindows")], outside is null ? Loc.Get("Profiles.ConfirmNote") : $"{Loc.Get("Profiles.ConfirmNote")} {outside}",
                 Loc.Get("Profiles.Run")))
         {
             return;

@@ -51,7 +51,7 @@ try {
     $bmp.Save($file, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
   }
   $map = @{ Welcome = 'Nav.Home'; Setup = 'Nav.Optimize'; Tweaks = 'Nav.Tweaks'; Debloat = 'Nav.Debloat'; Apps = 'Nav.Apps'; Backups = 'Nav.Backups'; Profiles = 'Nav.Backups'; SystemInfo = 'Nav.SystemInfo'
-            Activity = 'Nav.Activity'; Firmware = 'Nav.Firmware'; Settings = 'Nav.Settings'; Configurations = 'Nav.Backups'; Activation = 'Nav.Activation' }
+            Activity = 'Nav.Activity'; Firmware = 'Nav.Firmware'; Graphics = 'Nav.Graphics'; Settings = 'Nav.Settings'; Configurations = 'Nav.Backups'; Activation = 'Nav.Activation' }
   $i = 0
   foreach ($page in ($Pages -join ',').Split(',')) {
     $i++

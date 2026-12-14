@@ -17,6 +17,11 @@ public enum VrrState
     /// <summary>The driver says it is possible and it is off: something can turn it on.</summary>
     CanEnable,
 
+    /// <summary>
+    /// 1.0 F1 (F1-01): the driver says it is possible, but didn't report whether it is on. Never shown as off, and never a finding: nothing is known about its state.
+    /// </summary>
+    PossibleStateUnknown,
+
     /// <summary>The driver says it is not possible for this display.</summary>
     NotAvailable,
 
@@ -41,13 +46,13 @@ public static class DisplayVrr
         var verdicts = facts.Select(Judge).ToList();
 
         // Different refresh rates among the displays that could use variable refresh: noted, because a single driver-wide frame limit could not be right for all of them; nothing is set.
-        var rates = verdicts.Where(v => v.State is VrrState.Active or VrrState.CanEnable && v.Fact.RefreshHz is not null).Select(v => Math.Round(v.Fact.RefreshHz!.Value)).Distinct().ToList();
+        var rates = verdicts.Where(v => v.State is VrrState.Active or VrrState.CanEnable or VrrState.PossibleStateUnknown && v.Fact.RefreshHz is not null).Select(v => Math.Round(v.Fact.RefreshHz!.Value)).Distinct().ToList();
         var mixed = rates.Count > 1;
 
         var active = verdicts.Count(v => v.State == VrrState.Active);
         var can = verdicts.Count(v => v.State == VrrState.CanEnable);
         var no = verdicts.Count(v => v.State == VrrState.NotAvailable);
-        var unknown = verdicts.Count(v => v.State == VrrState.Unknown);
+        var unknown = verdicts.Count(v => v.State is VrrState.Unknown or VrrState.PossibleStateUnknown);
         var summary = verdicts.Count == 0
             ? "No display was reported by a graphics driver that offers variable-refresh information."
             : string.Create(CultureInfo.InvariantCulture, $"{verdicts.Count} display(s): {active} with variable refresh on, {can} that can turn it on, {no} that the driver says cannot, {unknown} unknown.")
@@ -74,8 +79,18 @@ public static class DisplayVrr
             return new(fact, VrrState.Active, "Variable refresh is on for this display.", null);
         }
 
+        if (fact.Enabled is null)
+        {
+            // 1.0 F1 (F1-01): "possible" with no answer about its state is not "off".
+            return new(fact, VrrState.PossibleStateUnknown,
+                $"The driver says variable refresh is possible on this display, but didn't say whether it is on ({fact.Problem ?? "no answer"}). It isn't taken as off, and nothing is suggested on a guess.", null);
+        }
+
+        // F5-02 (owner decision D1): Mesura's FreeSync write is held back until HW-A5 passes; until then the route offered is AMD Software's own, never the held-back command.
         return new(fact, VrrState.CanEnable, "The driver says variable refresh is possible on this display and it is off.", fact.Vendor == "AMD"
-            ? $"mesura gpu amd set freesync on --display {fact.Index.ToString(CultureInfo.InvariantCulture)} (preview; add --apply to write it)"
+            ? GraphicsValidation.CommandLineWriteHeldBack(Windows.GpuSetting.Amd, Windows.GpuSetting.FreeSync)
+                ? "Turn on FreeSync for this display in AMD Software: Adrenalin Edition (Display). Mesura's own FreeSync write is held back in this build until it is validated on a real Radeon (HW-A5, OD-5)."
+                : $"mesura gpu amd set freesync on --display {fact.Index.ToString(CultureInfo.InvariantCulture)} (preview; add --apply to write it)"
             : "Turn on G-SYNC for this display in NVIDIA Control Panel (Set up G-SYNC), or through the NVIDIA profile's G-SYNC settings. Mesura does not change the NVIDIA profile from this report.");
     }
 }

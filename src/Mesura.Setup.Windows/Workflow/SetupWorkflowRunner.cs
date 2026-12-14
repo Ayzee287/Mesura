@@ -31,7 +31,8 @@ public sealed record SetupContext(
     Func<string, bool>? IsRunning = null,
     Func<bool?>? ReadBattery = null,
     IRestorePoints? RestorePoints = null,
-    Func<NvInstallChecklist, bool>? ConfirmDriverInstall = null);
+    Func<NvInstallChecklist, bool>? ConfirmDriverInstall = null,
+    INvidiaBackupVault? NvidiaBackups = null);
 
 /// <summary>One sitting of a setup: where it stands now, its history record so far, and anything to tell the user.</summary>
 /// <param name="KeptSettings">Apps this sitting installed that already had settings on this PC, which were left as they were.</param>
@@ -53,6 +54,18 @@ public static class SetupWorkflowRunner
 {
     /// <summary>The name of the NVIDIA profile backup in the run's folder.</summary>
     public const string BackupFile = "nvidia-profiles-before.nip";
+
+    /// <summary>The backup step's value when no backup could be kept where only administrators can change it (2026-12-12): the step failed and nothing is put back.</summary>
+    public const string BackupNotProtected = "backup-not-protected";
+
+    /// <summary>The restore step's value when the kept backup didn't verify (changed, its record missing or wrong, or its place not protected): NVIDIA Profile Inspector was not started.</summary>
+    public const string RestoreNotVerified = "restore-not-verified";
+
+    /// <summary>The restore step's value when the backup was made by an earlier Mesura and has no integrity record kept where only administrators can change it: not put back automatically.</summary>
+    public const string RestoreLegacy = "restore-legacy";
+
+    /// <summary>The restore step's value when Mesura isn't running as administrator, so the backup is neither checked nor imported.</summary>
+    public const string RestoreNotElevated = "restore-not-elevated";
 
     /// <summary>
     /// Runs every pending step until the setup is finished, a step waits on the user, or <paramref name="cancellationToken"/>
@@ -344,7 +357,9 @@ public static class SetupWorkflowRunner
         }
 
         onProgress?.Invoke(StepKind.NvidiaBackup, "Exporting your NVIDIA profiles");
-        var export = context.Nvidia.Export(inspector, cancellationToken);
+        // 2026-12-12: the backup is exported only by NVIDIA Profile Inspector running as administrator from a protected folder (never the user-token route), and kept where only
+        // administrators can change it; it is what the restore imports with administrator rights.
+        var export = context.Nvidia.ExportTrusted(inspector, cancellationToken);
         if (export.Content is null)
         {
             return (StepState.Failed, export.Error ?? "The NVIDIA profiles couldn't be exported.", null);
@@ -366,8 +381,31 @@ public static class SetupWorkflowRunner
             return (StepState.Skipped, "No customised NVIDIA profiles: nothing to back up.", NothingToBackUp);
         }
 
-        // "Backed up" is said only about a file that is there and reads back as the export: written, read again, compared byte for byte, and parsed to the same settings.
-        var kept = context.Store.KeepRunFile(runId, BackupFile, export.Content);
+        // The copy the restore uses: kept, with its integrity record, where only administrators can change it. Nothing falls back to the history folder when that isn't possible.
+        if (context.NvidiaBackups is not { } vault)
+        {
+            return (StepState.Failed, "No place only administrators can change is available for the NVIDIA profile backup, so none was kept and the driver step won't run.", BackupNotProtected);
+        }
+
+        var (protectedCheck, refusal) = vault.Keep(runId, export.Content);
+        if (protectedCheck is null)
+        {
+            return (StepState.Failed, refusal ?? "The NVIDIA profile backup couldn't be kept where only administrators can change it.", BackupNotProtected);
+        }
+
+        // "Backed up" is said only about a file that is there and reads back as the export: written, read again, compared byte for byte, and parsed to the same settings. This copy, in the
+        // run's history folder, is the user's own to read or import by hand; it is never what the restore imports.
+        string kept;
+        try
+        {
+            kept = context.Store.KeepRunFile(runId, BackupFile, export.Content);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            vault.Discard(runId);
+            throw;
+        }
+
         byte[] written;
         try
         {
@@ -375,16 +413,19 @@ public static class SetupWorkflowRunner
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
+            vault.Discard(runId);
             return (StepState.Failed, $"The backup was written to {kept} but couldn't be read back: {e.Message}", null);
         }
 
         if (!written.AsSpan().SequenceEqual(export.Content))
         {
+            vault.Discard(runId);
             return (StepState.Failed, $"The backup file {kept} doesn't hold what NVIDIA Profile Inspector exported (it is {written.Length} bytes, the export {export.Content.Length}), so it is not used.", null);
         }
 
         return (StepState.Done, $"Backed up {NipFile.SettingCount(profiles)} setting(s) in {profiles.Count} profile(s)"
-            + (export.Route is null ? "." : $" (NVIDIA Profile Inspector ran {export.Route})."), BackupFile);
+            + (export.Route is null ? "" : $" (NVIDIA Profile Inspector ran {export.Route})")
+            + $"; kept where only administrators can change it, SHA-256 {protectedCheck.Sha256[..16]}….", BackupFile);
     }
 
     private static (StepState, string, string?) Driver(PendingSetup setup, SetupContext context, List<InstallOutcome> installs,
@@ -475,9 +516,35 @@ public static class SetupWorkflowRunner
             return (StepState.Skipped, "The backup failed and the driver step didn't run: nothing to put back.", null);
         }
 
-        if (setup.Step(StepKind.NvidiaBackup)?.Value is not { } name || context.Store.RunFilePath(setup.RunId, name) is not { } path)
+        if (setup.Step(StepKind.NvidiaBackup)?.Value is not { } name || name == NothingToBackUp)
         {
             return (StepState.Skipped, "No customised NVIDIA profiles were backed up: nothing to put back.", null);
+        }
+
+        // 2026-12-12: only the backup kept where only administrators can change it is put back, and only when it is the file its integrity record names. The copy in the run's history
+        // folder is never imported: programs running as the user can change it. Every refusal comes before NVIDIA Profile Inspector is started, so the driver is not touched.
+        if (context.NvidiaBackups is not { } vault)
+        {
+            return (StepState.Failed, "No place only administrators can change is available to check the NVIDIA profile backup, so it wasn't put back. Nothing was changed.", RestoreNotVerified);
+        }
+
+        var opening = vault.Open(setup.RunId);
+        if (opening.Backup is not { } verified)
+        {
+            if (opening.Refusal == BackupRefusal.NotElevated)
+            {
+                return (StepState.Failed, opening.Reason ?? "Mesura isn't running as administrator.", RestoreNotElevated);
+            }
+
+            if (opening.Refusal == BackupRefusal.Missing && context.Store.RunFilePath(setup.RunId, name) is { } legacy)
+            {
+                // A backup an earlier Mesura kept only in the history folder: nothing vouches for it, so it is not imported with administrator rights. Left where it is, unchanged.
+                return (StepState.Failed, "This setup's NVIDIA profile backup was made by an earlier Mesura and has no integrity record kept where only administrators can change it, so Mesura "
+                    + $"doesn't put it back with administrator rights. Nothing was changed. The file is still at {legacy}; to put it back yourself, open it in NVIDIA Profile Inspector, "
+                    + "check that it holds the profiles you expect, and import it there (docs/nvidia-profile.md, Undoing it).", RestoreLegacy);
+            }
+
+            return (StepState.Failed, (opening.Reason ?? "The NVIDIA profile backup couldn't be checked.") + " It wasn't put back, and nothing was changed.", RestoreNotVerified);
         }
 
         if (context.Nvidia.FindProfileInspector() is not { } inspector)
@@ -485,14 +552,14 @@ public static class SetupWorkflowRunner
             return (StepState.Failed, "NVIDIA Profile Inspector isn't there any more, so the profiles weren't put back.", null);
         }
 
-        var backup = NipFile.Parse(NipFile.Decode(File.ReadAllBytes(path)));
-        if (context.Nvidia.MergeImport(inspector, path, cancellationToken) is { } error)
+        var backup = NipFile.Parse(NipFile.Decode(verified.Content));
+        if (context.Nvidia.MergeImport(inspector, verified.Path, verified.Check, cancellationToken) is { } error)
         {
             return (StepState.Failed, error, null);
         }
 
         // Verified, not assumed: NVIDIA Profile Inspector exits with 0 whether or not the import worked.
-        var readback = context.Nvidia.Export(inspector, cancellationToken);
+        var readback = context.Nvidia.ExportTrusted(inspector, cancellationToken); // 2026-12-12: the check reads the driver through the administrator-only route, never the user-token export, so a file a user's program wrote can't confirm an import that didn't take
         if (readback.Content is null)
         {
             return (StepState.Failed, "The profiles were imported, but couldn't be read back to check them: " + readback.Error, null);
@@ -551,12 +618,12 @@ public static class SetupWorkflowRunner
                 + $"{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(portable.Content))[..16]}…; the original {profile.FileName} is kept unchanged beside it). "
                 + string.Join(" ", portable.Adjustments.Select(a => $"{a.Setting}: {a.OriginalShort} -> {a.Imported ?? "left out"}. {a.Reason}"))
             : $"{profile.Name}, unchanged ({profile.FileName}).";
-        if (context.Nvidia.MergeImport(inspector, path, cancellationToken) is { } importError)
+        if (context.Nvidia.MergeImport(inspector, path, ImportCheck.Of(portable.Adjusted ? portable.Content : bytes), cancellationToken) is { } importError)
         {
             return (StepState.Failed, $"{importError} File: {file}", null);
         }
 
-        var readback = context.Nvidia.Export(inspector, cancellationToken);
+        var readback = context.Nvidia.ExportTrusted(inspector, cancellationToken); // 2026-12-12: the check reads the driver through the administrator-only route, never the user-token export, so a file a user's program wrote can't confirm an import that didn't take
         if (readback.Content is null)
         {
             return (StepState.Failed, $"The import ran, but couldn't be read back to check it: {readback.Error} File: {file}", null);

@@ -1,6 +1,22 @@
 {
   // "What's new" for the running version, written by hand for each release in both languages and keyed by major.minor (0.7.1 shows the 0.7 notes).
   // Read by ReleaseNotes (Core). Keep each note to one sentence a user would say aloud.
+  "1.0": {
+    "en": [
+      "A new Graphics page brings together your graphics cards, displays and variable refresh rate, and lists the graphics settings Mesura knows with whether each can be applied in this version.",
+      "The command line gives the same report with mesura gpu graphics, as text or JSON.",
+      "NVIDIA, AMD and two Windows display settings that are not yet checked on real hardware are shown as held back and are not applied; what an earlier version changed can still be undone in Activity.",
+      "Your NVIDIA profile backup is now kept in a protected folder and checked before it is restored; a backup made by an earlier version is not restored automatically.",
+      "One installer for English and Russian: Windows picks the setup language, and you can change the app's language in Settings."
+    ],
+    "ru": [
+      "Новая страница «Графика» собирает видеокарты, мониторы и переменную частоту обновления и показывает известные Mesura параметры графики с тем, можно ли применить каждый в этой версии.",
+      "Тот же отчёт в командной строке: mesura gpu graphics, текстом или в JSON.",
+      "Параметры NVIDIA, AMD и два параметра экрана Windows, ещё не проверенные на реальном оборудовании, показаны как придержанные и не применяются; то, что изменила прежняя версия, по-прежнему можно отменить в «Журнале».",
+      "Резервная копия профилей NVIDIA теперь хранится в защищённой папке и проверяется перед восстановлением; копия, сделанная прежней версией, автоматически не восстанавливается.",
+      "Один установщик для английского и русского: язык установки выбирает Windows, а язык приложения можно сменить в «Настройках»."
+    ]
+  },
   "0.9": {
     "en": [
       "Mesura Reference and Maximum performance are now planned for your PC wherever they apply: Optimization, saved PC setups, the command line and the tray.",

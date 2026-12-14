@@ -24,8 +24,8 @@ $expected = [ordered]@{
   IADLX3DChill = @{ 3 = 'IsSupported'; 4 = 'IsEnabled'; 8 = 'SetEnabled' }
   IADLX3DBoost = @{ 3 = 'IsSupported'; 4 = 'IsEnabled'; 7 = 'SetEnabled' }
   IADLX3DImageSharpening = @{ 3 = 'IsSupported'; 4 = 'IsEnabled' }
-  IADLX3DEnhancedSync = @{ 3 = 'IsSupported'; 4 = 'IsEnabled' }
-  IADLX3DFrameRateTargetControl = @{ 3 = 'IsSupported'; 4 = 'IsEnabled' }
+  IADLX3DEnhancedSync = @{ 3 = 'IsSupported'; 4 = 'IsEnabled'; 5 = 'SetEnabled' }
+  IADLX3DFrameRateTargetControl = @{ 3 = 'IsSupported'; 4 = 'IsEnabled'; 5 = 'GetFPSRange'; 6 = 'GetFPS'; 7 = 'SetEnabled'; 8 = 'SetFPS' }
   IADLXSmartAccessMemory = @{ 3 = 'IsSupported'; 4 = 'IsEnabled'; 5 = 'SetEnabled' }
   IADLXGPUTuningServices = @{ 4 = 'IsAtFactory'; 6 = 'IsSupportedAutoTuning'; 7 = 'IsSupportedPresetTuning'; 8 = 'IsSupportedManualGFXTuning'; 9 = 'IsSupportedManualVRAMTuning'; 10 = 'IsSupportedManualFanTuning'; 11 = 'IsSupportedManualPowerTuning' }
   IADLXGPUTuningServices1 = @{ 4 = 'IsAtFactory'; 6 = 'IsSupportedAutoTuning'; 11 = 'IsSupportedManualPowerTuning'; 18 = 'GetSmartAccessMemory' }

@@ -141,6 +141,7 @@ internal static class WindowsCli
             // it still undoes from history.
             error = WindowsCatalog.Retired.ById(badId) is not null
                 ? $"'{badId}' was retired from Mesura and is no longer applied; a run an earlier version recorded with it can still be undone ('history list', 'windows revert')."
+                : WindowsCatalog.IsWithheld(badId) ? Withheld(badId)
                 : $"Unknown operation '{badId}' (see 'windows list').";
             return null;
         }
@@ -155,7 +156,8 @@ internal static class WindowsCli
         Console.Error.WriteLine($"Windows build {reader.Build}.");
         SetupOutput.WriteScope(reader);
         var operations = catalog.Operations.Where(o => category is null || o.Category.Contains(category, StringComparison.OrdinalIgnoreCase));
-        foreach (var group in operations.Select(o => WindowsEvaluator.Evaluate(o, reader)).GroupBy(e => e.Operation.Category))
+        var pass = reader.ForEvaluationPass(); // 1.0 F0 (F0-02): one pass for the list
+        foreach (var group in operations.Select(o => WindowsEvaluator.Evaluate(o, pass)).GroupBy(e => e.Operation.Category))
         {
             Console.WriteLine(group.Key);
             foreach (var e in group)
@@ -182,7 +184,7 @@ internal static class WindowsCli
     {
         if (catalog.ById(id) is not { } op)
         {
-            return Bad($"Unknown operation '{id}' (see 'windows list').");
+            return Bad(WindowsCatalog.IsWithheld(id) ? Withheld(id) : $"Unknown operation '{id}' (see 'windows list').");
         }
 
         var e = WindowsEvaluator.Evaluate(op, reader);
@@ -202,6 +204,12 @@ internal static class WindowsCli
         if (op.Limitations.Length > 0)
         {
             Console.WriteLine($"  Limitations: {op.Limitations}");
+        }
+
+        if (Mesura.Core.GpuControl.GraphicsValidation.Sentence(op.Id) is { } validation)
+        {
+            // 1.0 F0 (F0-04): the status comes from the validation table, never from the catalog text.
+            Console.WriteLine($"  {validation}");
         }
 
         Console.WriteLine($"  Source: {op.Source}");
@@ -306,6 +314,12 @@ internal static class WindowsCli
             return Ok;
         }
 
+        using var lease = WriteLockCli.Enter("windows apply"); // 1.0 F0 (F0-03): recovery, restore point, journal, writes and record as one transaction
+        if (lease is null)
+        {
+            return WriteLockCli.Busy;
+        }
+
         RecoveryCli.Run(reader);
         if (!options.ContainsKey("--no-restore-point") && reader.IsElevated && operations.Any(o => o.Applicable && o.MachineWide && o.NeedsElevation)
             && preview.Any(p => p.State is OperationState.NotApplied or OperationState.Partial))
@@ -403,12 +417,20 @@ internal static class WindowsCli
                 Console.WriteLine($"  {step.Name} ({step.OperationId})");
                 foreach (var change in step.Changes)
                 {
-                    Console.WriteLine($"      {change.Target}: {change.After ?? WindowsEvaluator.NotSet} -> {change.Before ?? WindowsEvaluator.NotSet}");
+                    Console.WriteLine(change.Kind == ChangeKind.RegistryToken
+                        ? $"      {change.Target}: {change.TokenAfter ?? WindowsEvaluator.NotSet} -> {change.TokenBefore ?? WindowsEvaluator.NotSet} (only this entry; the rest of the string is put back only if nothing else changed)"
+                        : $"      {change.Target}: {change.After ?? WindowsEvaluator.NotSet} -> {change.Before ?? WindowsEvaluator.NotSet}");
                 }
             }
 
             Console.WriteLine("Re-run with --apply to revert.");
             return Ok;
+        }
+
+        using var lease = WriteLockCli.Enter("windows revert"); // 1.0 F0 (F0-03)
+        if (lease is null)
+        {
+            return WriteLockCli.Busy;
         }
 
         var started = DateTimeOffset.UtcNow;
@@ -469,6 +491,10 @@ internal static class WindowsCli
 
     private static string? Single(Dictionary<string, List<string>> options, string key) =>
         options.TryGetValue(key, out var list) && list.Count > 0 ? list[0] : null;
+
+    /// <summary>An operation this build holds back until its write is validated on hardware (1.0 P5, OD-5): built in, not offered; a change it made earlier still undoes from history.</summary>
+    private static string Withheld(string id) =>
+        $"'{id}' is held back in this build until its write is validated on real hardware (a real Windows installation, NVIDIA card or Radeon, as the setting needs); nothing was changed. A run that changed it can still be undone ('history list', 'windows revert').";
 
     private static int Bad(string message)
     {

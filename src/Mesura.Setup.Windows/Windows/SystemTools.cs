@@ -13,11 +13,24 @@ namespace Mesura.Setup.Windows.Windows;
 /// value are checked against <see cref="SystemSetting.Allowed"/> first, so nothing from a catalog edit is ever part of a
 /// command line. A failed or refused read is <c>null</c> (unknown), never a guess.
 /// </summary>
-public sealed class SystemTools : ISystemSettingSource
+public sealed class SystemTools : ISystemSettingSource, Mesura.Platform.Windows.Windows.IGpuReportSource
 {
-    /// <summary>What the AMD driver says about Anti-Lag, asked of Mesura's own command line (<see cref="Mesura.Setup.Windows.Gpu.AmdCommandLineRunner"/>) so a crash inside the driver's library never ends the window.</summary>
-    public GpuFeatureReading? ReadGpuFeature(string vendor, string feature) =>
-        GpuSetting.IsAllowed(vendor, feature) ? Mesura.Setup.Windows.Gpu.AmdCommandLineRunner.ReadAntiLag() : null;
+    // 1.0 F0 (F0-02): each driver's whole report, so an evaluation pass starts the command line once per report instead of once per setting.
+    Mesura.Platform.Windows.Gpu.AmdAdlxReport? Mesura.Platform.Windows.Windows.IGpuReportSource.ReadAmdReport() => Mesura.Setup.Windows.Gpu.GpuCommandLineRunner.ReadAmd();
+
+    Mesura.Platform.Windows.Gpu.NvidiaReport? Mesura.Platform.Windows.Windows.IGpuReportSource.ReadNvidiaReport() => Mesura.Setup.Windows.Gpu.GpuCommandLineRunner.ReadNvidia();
+
+    Mesura.Core.GpuControl.VrrAssessment? Mesura.Platform.Windows.Windows.IGpuReportSource.ReadVrrReport(out IReadOnlyList<string> notes) =>
+        Mesura.Setup.Windows.Gpu.GpuCommandLineRunner.ReadVrr(out notes);
+
+    /// <summary>
+    /// What the GPU driver says about one setting (0.6: AMD Anti-Lag; 1.0 P6: the NVIDIA and AMD settings of <see cref="GpuSetting.Allowed"/>), asked of Mesura's own command line
+    /// (<see cref="Mesura.Setup.Windows.Gpu.GpuCommandLineRunner"/>) so a crash inside the driver's library never ends the window.
+    /// </summary>
+    public GpuFeatureReading? ReadGpuFeature(string vendor, string feature) => Mesura.Setup.Windows.Gpu.GpuCommandLineRunner.ReadFeature(vendor, feature);
+
+    /// <summary>1.0 P6: what the graphics drivers say about variable refresh, through the command line (for the variable-refresh set's conditions).</summary>
+    public Mesura.Core.GpuControl.VrrAssessment? ReadVrr() => Mesura.Setup.Windows.Gpu.GpuCommandLineRunner.ReadVrr(out _);
 
     private static readonly TimeSpan ToolTimeout = TimeSpan.FromSeconds(60);
 

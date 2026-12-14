@@ -181,6 +181,12 @@ internal static class ProfileCli
             return plan.BundleError is null && conflicts.Count == 0 ? Ok : Failed;
         }
 
+        using var lease = WriteLockCli.Enter("profile run"); // 1.0 F0 (F0-03): the whole run is one transaction
+        if (lease is null)
+        {
+            return WriteLockCli.Busy;
+        }
+
         RecoveryCli.Run(reader);
         Console.WriteLine("Running.");
         SetupOutput.WritePlan(plan.Apps, skipInstalled: true, plan.InstalledEarlier);
@@ -286,6 +292,16 @@ internal static class ProfileCli
                     + $" ({StepWords.Run(RunFollowUp.Status(shown))})");
                 Write(shown);
                 SetupOutput.WriteFollowUps(shown);
+                if (ChangeDriftModel.HasDriftableChanges(shown))
+                {
+                    // 1.0 F0 (F0-01): where each GPU setting and graphics token of the run stands now, read afresh in one pass; nothing is changed, whatever it finds.
+                    _ = WindowsCli.TryLoadCatalog(out var trusted, out _);
+                    Console.WriteLine("Now (read afresh; nothing is changed):");
+                    foreach (var drift in ChangeDriftModel.ForRun(shown, new SystemStateReader(new SystemTools()).ForEvaluationPass(), trusted))
+                    {
+                        Console.WriteLine(ChangeDriftWords.CommandLine(drift));
+                    }
+                }
                 if (shown.Config.Any(c => c.Written.Count > 0))
                 {
                     Console.WriteLine($"Backups of replaced files: {Path.Combine(store.FindRunFolder(shown.Id)!, "backups")}");
@@ -322,6 +338,12 @@ internal static class ProfileCli
         if (plan.Retired.Count > 0)
         {
             Console.WriteLine($"Retired in this version, never applied: {string.Join(", ", plan.Retired)} (what an earlier version applied with them can still be undone from history).");
+        }
+
+        // 1.0 F5 (F5-03): saved while an experimental switch was on; this build holds them back, so they are named, with why, and skipped.
+        foreach (var id in plan.HeldBack)
+        {
+            Console.WriteLine($"Held back in this build, not applied: {id}. {Mesura.Core.GpuControl.GraphicsValidation.Sentence(id) ?? "It is not validated on real hardware yet (OD-5)."}");
         }
     }
 

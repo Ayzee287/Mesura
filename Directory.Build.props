@@ -9,7 +9,12 @@
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <!-- Supply chain (architecture §13): restore is pinned by committed lock files. -->
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
-    <Version>0.9.0</Version>
+    <Version>1.0.0</Version>
     <Product>Mesura</Product>
+  </PropertyGroup>
+  <!-- 1.0.0 Stable (owner, 2026-12-14; OD-5): MESURA_EXPERIMENTAL is read only by a Debug build or a validation build made on purpose with
+       -p:MesuraValidationBuild=true (hardware validation of held-back writers). A Release build, which is what the installer ships, never reads it. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' Or '$(MesuraValidationBuild)' == 'true'">
+    <DefineConstants>$(DefineConstants);MESURA_EXPERIMENTAL_SWITCHES</DefineConstants>
   </PropertyGroup>
 </Project>

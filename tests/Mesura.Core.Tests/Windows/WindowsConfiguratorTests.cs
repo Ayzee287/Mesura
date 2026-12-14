@@ -26,6 +26,18 @@ internal sealed class FakeWindows : ISystemReader, IWindowsWriter
     /// <summary>How many write calls were made (of any kind).</summary>
     public int WriteCalls { get; private set; }
 
+    /// <summary>1.0 F0 (F0-03): the lease the engine gets for a transaction; unlocked unless a test makes another Mesura change hold it.</summary>
+    public IWriteLease Lease { get; set; } = WriteLease.Unlocked;
+
+    /// <summary>What each transaction asked the lease for, in order.</summary>
+    public List<string> LeasePurposes { get; } = [];
+
+    public IWriteLease BeginWrites(string purpose)
+    {
+        LeasePurposes.Add(purpose);
+        return Lease;
+    }
+
     private void Tick()
     {
         WriteCalls++;
@@ -186,14 +198,123 @@ internal sealed class FakeWindows : ISystemReader, IWindowsWriter
 
     private bool? _gpuBefore;
 
-    public GpuFeatureReading? ReadGpuFeature(string vendor, string feature) => GpuSetting.IsAllowed(vendor, feature) ? Gpu : null;
+    /// <summary>Called on each GPU reading with how many came before it; a test can make the PC change between the evaluation and the write (1.0 P1).</summary>
+    public Func<int, GpuFeatureReading?, GpuFeatureReading?>? GpuReadHook { get; set; }
 
-    public GpuWriteResult SetGpuFeature(string vendor, string feature, int gpuIndex, bool enabled)
+    private int _gpuReads;
+
+    /// <summary>How many GPU readings came before the first GPU write (so a test knows which reading is the one the engine takes just before it writes).</summary>
+    public int? GpuReadsAtWrite { get; private set; }
+
+    public GpuFeatureReading? ReadGpuFeature(string vendor, string feature)
     {
+        if (!GpuSetting.IsAllowed(vendor, feature))
+        {
+            // 1.0 P6: the other GPU settings, each by "vendor feature"; one not listed can't be asked.
+            if (!GpuValues.TryGetValue($"{vendor} {feature}", out var value))
+            {
+                return null;
+            }
+
+            return GpuReadHook is { } valueHook ? valueHook(_gpuReads++, value) : Count(value);
+        }
+
+        return GpuReadHook is { } hook ? hook(_gpuReads++, Gpu) : Count(Gpu);
+    }
+
+    /// <summary>1.0 P6: the facts of the variable-refresh set's conditions; <c>null</c>: they can't be read.</summary>
+    public Mesura.Core.GpuControl.DisplaySyncFacts? DisplaySync { get; set; }
+
+    /// <summary>Called on each display reading with how many came before it (a test changes the display between the plan and the write).</summary>
+    public Func<int, Mesura.Core.GpuControl.DisplaySyncFacts?, Mesura.Core.GpuControl.DisplaySyncFacts?>? DisplayReadHook { get; set; }
+
+    private int _displayReads;
+
+    public Mesura.Core.GpuControl.DisplaySyncFacts? ReadDisplaySync() => DisplayReadHook is { } hook ? hook(_displayReads++, DisplaySync) : DisplaySync;
+
+    /// <summary>1.0 P6: what the drivers say about each other GPU setting, by "vendor feature" (<c>nvidia power-mode</c>), with its state words.</summary>
+    public Dictionary<string, GpuFeatureReading> GpuValues { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Every value write the engine asked for, in order.</summary>
+    public List<GpuWriteRequest> GpuRequests { get; } = [];
+
+    /// <summary>Settings ("vendor feature") whose writer refuses with nothing changed, or changes and fails without putting it back.</summary>
+    public HashSet<string> GpuValueRefuses { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public HashSet<string> GpuValueLeavesItChanged { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Settings whose writer says the driver needs a restart (AMD SAM, ADLX_RESET_NEEDED).</summary>
+    public HashSet<string> GpuValueRestartNeeded { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly Dictionary<string, (string Key, string? State)> _valueBefore = new(StringComparer.Ordinal);
+
+    public GpuWriteResult SetGpuValue(GpuWriteRequest request, string changeId)
+    {
+        Tick();
+        GpuReadsAtWrite ??= _gpuReads;
+        GpuChangeIds.Add(changeId);
+        GpuRequests.Add(request);
+        Events?.Add($"write {changeId}");
+        var key = $"{request.Vendor} {request.Feature}";
+        Writes.Add($"gpu {key}={request.Value?.ToString(global::System.Globalization.CultureInfo.InvariantCulture) ?? (request.Enabled ? "on" : "off")}");
+        if (GpuValueRefuses.Contains(key))
+        {
+            throw new GpuWriteException("The driver refused the change.", nothingLeft: true);
+        }
+
+        var reading = GpuValues[key];
+        _valueBefore[changeId] = (key, reading.State);
+        if (GpuValueRestartNeeded.Contains(key))
+        {
+            // The driver took it and needs a restart: the reading still shows the state from before.
+            return new GpuWriteResult(changeId, "restart needed", RestartNeeded: true);
+        }
+
+        var state = request.Vendor == GpuSetting.Nvidia ? $"user:{request.Value}"
+            : request.Feature == GpuSetting.FrameRateTarget ? $"on:{request.Value}"
+            : request.Enabled ? "on" : "off";
+        if (!GpuIgnoresWrites)
+        {
+            GpuValues[key] = reading with { State = state };
+        }
+
+        if (GpuValueLeavesItChanged.Contains(key))
+        {
+            throw new GpuWriteException("The driver took the change and the read-back failed; putting it back did not finish.", nothingLeft: false);
+        }
+
+        return new GpuWriteResult(changeId, "ok");
+    }
+
+    private GpuFeatureReading? Count(GpuFeatureReading? reading)
+    {
+        _gpuReads++;
+        return reading;
+    }
+
+    /// <summary>True: the GPU writer changes the switch and then fails without being able to put it back (a <see cref="GpuWriteException"/> that leaves something).</summary>
+    public bool GpuWriterLeavesItChanged { get; set; }
+
+    /// <summary>With <see cref="GpuWriterLeavesItChanged"/>: the writer wrongly says nothing is left (the engine must not believe it without its own reading).</summary>
+    public bool GpuWriterClaimsNothingLeft { get; set; }
+
+    /// <summary>Every GPU change id the writer was handed, in order (1.0 P2: the engine makes them).</summary>
+    public List<string> GpuChangeIds { get; } = [];
+
+    /// <summary>Where a test logs what happened in order (the journal's records and the driver writes), to check that the journal comes first.</summary>
+    public List<string>? Events { get; set; }
+
+    public GpuWriteResult SetGpuFeature(string vendor, string feature, int gpuIndex, bool enabled, string changeId)
+    {
+        Tick();   // the process can die here, before the driver is touched (0.8 crash tests; GPU writes count since 1.0 P2)
+        GpuReadsAtWrite ??= _gpuReads;
+        GpuChangeIds.Add(changeId);
+        Events?.Add($"write {changeId}");
         Writes.Add($"gpu {vendor} {feature} #{gpuIndex}={enabled}");
         if (GpuWriterRefuses)
         {
-            throw new InvalidOperationException("The driver refused the change (NotSupported).");
+            // The real writer's refusal: the driver said no, and its record was put back and read back.
+            throw new GpuWriteException("The driver refused the change (NotSupported).", nothingLeft: true);
         }
 
         _gpuBefore = Gpu!.Enabled;
@@ -202,14 +323,84 @@ internal sealed class FakeWindows : ISystemReader, IWindowsWriter
             Gpu = Gpu with { Enabled = enabled };
         }
 
-        return new GpuWriteResult("20261104T000000000Z-gpu-antilag", "ok");
+        if (GpuWriterLeavesItChanged)
+        {
+            throw new GpuWriteException("The driver took the change and the read-back failed; putting it back did not finish.", nothingLeft: GpuWriterClaimsNothingLeft);
+        }
+
+        return new GpuWriteResult(changeId, "ok");
+    }
+
+    /// <summary>The sets the engine handed over (1.0 P7), each as its list of requests.</summary>
+    public List<IReadOnlyList<GpuWriteRequest>> GpuSets { get; } = [];
+
+    /// <summary>
+    /// 1.0 P7: NVIDIA's variable-refresh set as the model of one transaction: a refusal of any half changes nothing (nothing is saved); otherwise every half takes, and a setting in
+    /// <see cref="GpuValueLeavesItChanged"/> makes the writer fail afterwards with something left.
+    /// </summary>
+    public void SetGpuSet(IReadOnlyList<(GpuWriteRequest Request, string ChangeId)> items)
+    {
+        Tick();
+        GpuReadsAtWrite ??= _gpuReads;
+        GpuSets.Add([.. items.Select(i => i.Request)]);
+        foreach (var (request, changeId) in items)
+        {
+            GpuChangeIds.Add(changeId);
+            GpuRequests.Add(request);
+            Events?.Add($"write {changeId}");
+        }
+
+        if (items.Any(i => GpuValueRefuses.Contains($"{i.Request.Vendor} {i.Request.Feature}")))
+        {
+            throw new GpuWriteException("The driver refused the set; nothing was saved.", nothingLeft: true);
+        }
+
+        foreach (var (request, changeId) in items)
+        {
+            var key = $"{request.Vendor} {request.Feature}";
+            Writes.Add($"gpu {key}={request.Value?.ToString(global::System.Globalization.CultureInfo.InvariantCulture)}");
+            _valueBefore[changeId] = (key, GpuValues[key].State);
+            if (!GpuIgnoresWrites)
+            {
+                GpuValues[key] = GpuValues[key] with { State = $"user:{request.Value}" };
+            }
+        }
+
+        if (items.Any(i => GpuValueLeavesItChanged.Contains($"{i.Request.Vendor} {i.Request.Feature}")))
+        {
+            throw new GpuWriteException("The save was not confirmed and putting it back did not finish.", nothingLeft: false);
+        }
     }
 
     public void UndoGpuChange(string changeId)
     {
         Writes.Add($"gpu undo {changeId}");
-        Gpu = Gpu! with { Enabled = _gpuBefore };
+        if (GpuUndoRefuses.Contains(changeId))
+        {
+            // 1.0 F3 (F3-05): the writer's undo not confirmed (a refused put-back, a read-back that doesn't show it): WindowsWriter throws, as here.
+            throw new InvalidOperationException($"The GPU change {changeId} was not put back: Put back, but a new reading differs from the state before.");
+        }
+
+        GpuOpen[changeId] = false;   // the writer's record now says Reverted
+        if (_valueBefore.TryGetValue(changeId, out var before))
+        {
+            GpuValues[before.Key] = GpuValues[before.Key] with { State = before.State };
+            return;
+        }
+
+        if (Gpu is not null)
+        {
+            Gpu = Gpu with { Enabled = _gpuBefore ?? Gpu.Enabled };
+        }
     }
+
+    /// <summary>1.0 F3 (F3-05): the ids whose undo the writer doesn't confirm (it throws).</summary>
+    public HashSet<string> GpuUndoRefuses { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>1.0 F3 (F3-05): what the writer's records say about each id (open, closed, or absent = can't tell); a confirmed undo closes it.</summary>
+    public Dictionary<string, bool?> GpuOpen { get; } = new(StringComparer.Ordinal);
+
+    public bool? GpuChangeOpen(string changeId) => GpuOpen.TryGetValue(changeId, out var open) ? open : null;
 
     private void ChangeAdapter(string guid, Func<AdapterReading, AdapterReading> change)
     {
@@ -279,6 +470,57 @@ internal sealed class FakeWindows : ISystemReader, IWindowsWriter
         {
             Registry[key] = (kind, value); // a protected value silently refuses, as a policy-owned key does
             ExpandKeys.Remove(key);
+        }
+
+        if (FailAfterWrite.Contains(key))
+        {
+            throw new IOException("the write took effect, then the call failed");
+        }
+    }
+
+    /// <summary>Runs just before a token string is compared and replaced (1.0 P5): a test makes another program change the value in between.</summary>
+    public Action? BeforeReplace { get; set; }
+
+    /// <summary>The token string writes, as "expected -> replacement" (null shown as &lt;none&gt;).</summary>
+    public List<string> Replacements { get; } = [];
+
+    public void ReplaceRegistryString(string hive, string path, string name, string? expected, string? replacement)
+    {
+        Tick();
+        if (!RegistryTokenSetting.IsLocation(hive, path, name))
+        {
+            throw new ArgumentException("not the token string");
+        }
+
+        BeforeReplace?.Invoke();
+        var key = Key(hive, path, name);
+        if (RefuseWrite.Contains(key))
+        {
+            throw new UnauthorizedAccessException("access denied");
+        }
+
+        var exists = Registry.TryGetValue(key, out var found);
+        var same = expected is null ? !exists : exists && found.Kind == RegistryKind.String && found.Value == expected && !ExpandKeys.Contains(key);
+        if (!same)
+        {
+            throw new InvalidOperationException("changed since Mesura read it");
+        }
+
+        Writes.Add(key);
+        Replacements.Add($"{expected ?? "<none>"} -> {replacement ?? "<none>"}");
+        if (Protected.Contains(key))
+        {
+            return; // silently refused, as a policy-owned value is
+        }
+
+        if (replacement is null)
+        {
+            Registry.Remove(key);
+        }
+        else
+        {
+            Keys.Add($@"{hive}\{path}");
+            Registry[key] = (RegistryKind.String, replacement);
         }
 
         if (FailAfterWrite.Contains(key))

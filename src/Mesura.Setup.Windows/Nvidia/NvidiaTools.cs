@@ -48,11 +48,21 @@ public interface INvidiaTools
 
     ProfileInspector? FindProfileInspector();
 
-    /// <summary>Exports every customised profile (<c>-exportCustomized</c>).</summary>
+    /// <summary>Exports every customised profile (<c>-exportCustomized</c>), a read only: tried with the user's own token first. Not for the backup or for checking an import (<see cref="ExportTrusted"/>).</summary>
     ProfileExport Export(ProfileInspector inspector, CancellationToken cancellationToken);
 
-    /// <summary>Merges a profile file into the driver's profiles (<c>-silent -mergeImport</c>); an error, or <c>null</c>.</summary>
-    string? MergeImport(ProfileInspector inspector, string nipPath, CancellationToken cancellationToken);
+    /// <summary>
+    /// Exports every customised profile for the backup the restore will import with administrator rights, and for the read-back that checks an import (2026-12-12): only by NVIDIA Profile Inspector running as administrator from a
+    /// folder only administrators can change (where it is installed, or a verified copy), so the file read is one no program running as the user could have written. Never the user-token
+    /// route of <see cref="Export"/>; when this process isn't elevated, or no such route exists, an error and no content.
+    /// </summary>
+    ProfileExport ExportTrusted(ProfileInspector inspector, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Merges a profile file into the driver's profiles (<c>-silent -mergeImport</c>); an error, or <c>null</c>. The file must be the one <paramref name="check"/> names: it is compared while it
+    /// is copied into the folder NVIDIA Profile Inspector imports it from, and nothing is started when it differs.
+    /// </summary>
+    string? MergeImport(ProfileInspector inspector, string nipPath, ImportCheck check, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -100,7 +110,7 @@ public sealed class NvidiaTools : INvidiaTools
             + "Install it for all users (winget install --scope machine) so it sits in Program Files, then try again.";
     }
 
-    private static bool Elevated()
+    internal static bool Elevated()
     {
         using var identity = WindowsIdentity.GetCurrent();
         return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
@@ -381,9 +391,42 @@ public sealed class NvidiaTools : INvidiaTools
         return new ProfileExport(bytes, null);
     }
 
-    public string? MergeImport(ProfileInspector inspector, string nipPath, CancellationToken cancellationToken)
+    public ProfileExport ExportTrusted(ProfileInspector inspector, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(inspector);
+        if (!_elevated())
+        {
+            return new ProfileExport(null, "Mesura isn't running as administrator, so the NVIDIA profiles weren't exported for a backup: the backup is exported and kept only where programs "
+                + "running as you can't change it. Start Mesura as administrator and run the setup again.");
+        }
+
+        var folder = Path.GetDirectoryName(inspector.Path)!;
+        if (_folderTrust(folder) is null)
+        {
+            return ExportBeside(inspector, asShellUser: false, cancellationToken) with { Route = "as administrator, in a folder only administrators can change" };
+        }
+
+        // Installed where the user's programs can change it: only a verified copy in a protected folder exports the backup. No user-token export here: its file sits in a user folder.
+        var staged = _stager.Stage(inspector, cancellationToken);
+        if (staged.Inspector is null)
+        {
+            return new ProfileExport(null, staged.Refusal);
+        }
+
+        try
+        {
+            return ExportBeside(staged.Inspector, asShellUser: false, cancellationToken) with { Route = "as administrator, from a copy of the tool Mesura verified" };
+        }
+        finally
+        {
+            _stager.Cleanup(Path.GetDirectoryName(staged.Inspector.Path)!);
+        }
+    }
+
+    public string? MergeImport(ProfileInspector inspector, string nipPath, ImportCheck check, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(inspector);
+        ArgumentNullException.ThrowIfNull(check);
         if (!inspector.CanMerge)
         {
             return $"NVIDIA Profile Inspector {inspector.Version} is older than {ProfileInspector.MergeImport}, which can import without replacing profiles.";
@@ -397,7 +440,10 @@ public sealed class NvidiaTools : INvidiaTools
         var folder = Path.GetDirectoryName(inspector.Path)!;
         if (!_elevated())
         {
-            return RunError(_process.Run(inspector.Path, ["-silent", "-mergeImport", nipPath], folder, asShellUser: false, ToolTimeout, cancellationToken));
+            // 2026-12-12: no import from a file programs running as the user can change. Not elevated, there is no folder to copy the checked file into that they can't change, and
+            // NVIDIA Profile Inspector would ask for administrator rights itself and then read that file: refused before anything starts.
+            return "Mesura isn't running as administrator, so the NVIDIA profile file wasn't imported: an import runs only on a checked copy kept where programs running as you can't change it. "
+                + "Start Mesura as administrator and run the setup again.";
         }
 
         // Elevated: the tool and the file it imports both come from a folder only administrators can write to, so neither can change after it is checked.
@@ -428,7 +474,7 @@ public sealed class NvidiaTools : INvidiaTools
                 stagedFolder = made;
             }
 
-            var (copy, copyError) = _stager.StageImportFile(stagedFolder, nipPath);
+            var (copy, copyError) = _stager.StageImportFile(stagedFolder, nipPath, check);
             return copy is null
                 ? copyError
                 : RunError(_process.Run(tool.Path, ["-silent", "-mergeImport", copy], Path.GetDirectoryName(tool.Path)!, asShellUser: false, ToolTimeout, cancellationToken));

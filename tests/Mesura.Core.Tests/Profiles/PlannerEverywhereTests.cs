@@ -83,7 +83,7 @@ public sealed class PlannerEverywhereTests
     {
         "desktop-nvme-nvidia" => (Pc(), Hardware()),
         "laptop-sata" => (Pc(battery: true), Hardware(DeviceForm.Portable, nvme: false)),
-        "radeon-desktop" => (Pc(gpu: new GpuFeatureReading(GpuAvailability.Available, "AMD Radeon RX 9070 XT", 0, true, false, 0, null)), Hardware(gpu: GpuMaker.Amd)),
+        "radeon-desktop" => (Pc(gpu: new GpuFeatureReading(GpuAvailability.Available, "AMD Radeon RX 9070 XT", 0, true, false, 0, null, GpuTarget.Gaming)), Hardware(gpu: GpuMaker.Amd)),
         _ => (Pc(), null),
     };
 
@@ -175,7 +175,14 @@ public sealed class PlannerEverywhereTests
     public void An_operation_a_saved_setup_names_on_its_own_obeys_its_level_condition_while_the_command_lines_id_is_applied_as_named()
     {
         var pc = Pc();
-        var nvidia = PlanningContext.Reading(Catalog, Hardware(gpu: GpuMaker.Nvidia), pc);
+
+        // F5-02 (owner decision D1): Anti-Lag is held back in this build; a setup naming it read with the shipped catalog keeps it aside, and the planner cannot be given it.
+        var shipped = PlanningContext.Reading(Catalog, Hardware(gpu: GpuMaker.Amd), pc);
+        Assert.Throws<ArgumentException>(() => LevelPlanning.Resolve([], ["gpu.amd-anti-lag-on"], shipped, ExplicitOperations.AsNamed));
+        Assert.DoesNotContain(LevelPlanning.Resolve([LevelPlanning.MaximumId], [], shipped, ExplicitOperations.AsNamed).Operations, o => o.Id == "gpu.amd-anti-lag-on");
+
+        // Below: the target composition (the full catalog and levels, as with the AMD switch on).
+        var nvidia = PlanningContext.Reading(WindowsCatalog.Full, Hardware(gpu: GpuMaker.Nvidia), pc) with { Profiles = OptimizationProfiles.Full };
 
         // Anti-Lag is a Maximum entry for a Radeon. A setup saved on a Radeon PC names it; on an NVIDIA PC it is left out, with the reason.
         var setup = Setup([], ["gpu.amd-anti-lag-on", "explorer.show-extensions"]).ResolveWindows(nvidia);
@@ -189,7 +196,7 @@ public sealed class PlannerEverywhereTests
         Assert.Empty(cli.Skipped);
 
         // Hardware unread: the conditioned operation can't be told, so it is left alone.
-        var unread = Setup([], ["gpu.amd-anti-lag-on"]).ResolveWindows(PlanningContext.Reading(Catalog, null, pc));
+        var unread = Setup([], ["gpu.amd-anti-lag-on"]).ResolveWindows(PlanningContext.Reading(WindowsCatalog.Full, null, pc) with { Profiles = OptimizationProfiles.Full });
         Assert.Equal(EntryState.CantTell, Assert.Single(unread.Skipped).State);
 
         // Named on its own and as an entry of the level the setup names: left out once, and said once.
@@ -359,6 +366,37 @@ public sealed class PlannerEverywhereTests
         var unknown = Assert.Throws<FormatException>(() => SetupProfile.Parse(
             """{ "kind": "Mesura.SetupProfile", "schemaVersion": 1, "name": "x", "windows": [ "no.such-operation" ] }""", AppCatalog.Default, Catalog));
         Assert.Contains("no.such-operation", unknown.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void F5_03_a_setup_saved_with_a_switch_on_and_opened_with_it_off_sets_the_held_back_operation_aside_with_its_reason_never_applies_it_and_keeps_it_in_the_file()
+    {
+        // Saved while MESURA_EXPERIMENTAL=graphics-nvidia was on: the NVIDIA power setting was then in the catalog and applied, so FromMachine listed it. These tests run with every switch off.
+        const string Held = "gpu.nvidia-power-max";
+        Assert.True(WindowsCatalog.IsHeldBack(Held));
+        Assert.Null(Catalog.ById(Held));
+        var json = $$"""
+            { "kind": "Mesura.SetupProfile", "schemaVersion": 1, "name": "saved with a switch on", "windows": [ "{{Held}}", "explorer.show-extensions" ] }
+            """;
+
+        var profile = SetupProfile.Parse(json, AppCatalog.Default, Catalog);   // no error: before F5-03 this threw "not in the Windows catalog" and the whole setup was lost
+
+        Assert.Equal(["explorer.show-extensions"], profile.Windows);
+        Assert.Equal([Held], profile.HeldBackWindows);
+        Assert.Empty(profile.RetiredWindows);
+        Assert.Equal(["explorer.show-extensions"], profile.ResolveWindows(PlanningContext.Reading(Catalog, Hardware(), Pc())).Operations.Select(o => o.Id));   // never applied
+        Assert.Contains("held back", Mesura.Core.GpuControl.GraphicsValidation.Sentence(Held)!, StringComparison.Ordinal);   // the reason the preview gives
+        Assert.Contains(Held, profile.ToJson(), StringComparison.Ordinal);   // kept in the file: saving the setup again doesn't lose it
+
+        // Only the held-back operation: the file still opens, so the preview can say what is skipped and why.
+        var only = SetupProfile.Parse($$"""{ "kind": "Mesura.SetupProfile", "schemaVersion": 1, "name": "x", "windows": [ "{{Held}}" ] }""", AppCatalog.Default, Catalog);
+        Assert.Empty(only.Windows);
+        Assert.Equal([Held], only.HeldBackWindows);
+
+        // With the full catalog (the switch on, as the tests of the held-back work read it) the same file applies it as an ordinary operation.
+        var on = SetupProfile.Parse(json, AppCatalog.Default, WindowsCatalog.Full);
+        Assert.Equal([Held, "explorer.show-extensions"], on.Windows);
+        Assert.Empty(on.HeldBackWindows);
     }
 
     // ---- level in place, tray status ---------------------------------------------------------------------------------------------------------------------------------

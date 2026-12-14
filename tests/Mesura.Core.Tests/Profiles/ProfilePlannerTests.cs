@@ -68,8 +68,11 @@ public sealed class ProfilePlannerTests
         // 2026-11-04 (owner): hardware-accelerated GPU scheduling is offered unticked (no confirmed gain); Anti-Lag is for a Radeon and this PC has an NVIDIA card.
         Assert.DoesNotContain("gpu.hardware-scheduling-on", ids);
         Assert.Equal(EntryRole.Optional, plan.Entry("gpu.hardware-scheduling-on")!.Entry.Role);
-        Assert.Equal(EntryState.Unsupported, plan.Entry("gpu.amd-anti-lag-on")!.State);
-        Assert.Equal("hardware.gpu.amd", plan.Entry("gpu.amd-anti-lag-on")!.Reason);
+        // F5-02 (owner decision D1): Anti-Lag is held back in this build, so the shipped level has no entry for it; in the target composition it is not for this PC.
+        Assert.Null(plan.Entry("gpu.amd-anti-lag-on"));
+        var target = Plan(OptimizationProfiles.Full.ById("maximum-performance")!, Pc(), Hardware(), catalog: WindowsCatalog.Full);
+        Assert.Equal(EntryState.Unsupported, target.Entry("gpu.amd-anti-lag-on")!.State);
+        Assert.Equal("hardware.gpu.amd", target.Entry("gpu.amd-anti-lag-on")!.Reason);
 
         // The optional entries are offered and not applied; the SATA entry is for a SATA drive and this PC has none.
         Assert.DoesNotContain("visual.transparency-off", ids);

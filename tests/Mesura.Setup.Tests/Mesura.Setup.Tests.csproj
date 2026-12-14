@@ -12,6 +12,7 @@
   <!-- The fake ADLX (native objects with the real ABI) is shared with the Platform tests: the writer is tested against it. -->
   <ItemGroup>
     <Compile Include="..\Mesura.Platform.Tests\Gpu\FakeAdlx.cs" Link="Gpu\FakeAdlx.cs" />
+    <Compile Include="..\Mesura.Platform.Tests\Gpu\FakeNvapi.cs" Link="Gpu\FakeNvapi.cs" />
   </ItemGroup>
 
   <ItemGroup>

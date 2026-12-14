@@ -26,7 +26,7 @@ public sealed class AcceptanceReviewTests : IDisposable
     }
 
     private LoadedCatalog<WindowsCatalog> LoadWindows() =>
-        CatalogFiles.Load(WindowsCatalog.FileName, WindowsCatalog.Default, WindowsCatalog.Parse, [_dir], WindowsCatalog.CurrentSchema);
+        CatalogFiles.Load(WindowsCatalog.FileName, WindowsCatalog.Default, WindowsCatalog.Parse, [_dir], WindowsCatalog.OldestUsableSchema); // as CatalogFiles.Windows loads it (1.0)
 
     [Fact]
     public void An_edited_catalog_from_before_the_audit_is_set_aside_and_the_built_in_one_used()

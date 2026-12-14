@@ -45,6 +45,9 @@ public sealed record ProfilePlan(
 
     /// <summary>Operations the file names that this version retired: never applied (<see cref="SetupProfile.RetiredWindows"/>).</summary>
     public IReadOnlyList<string> Retired => Profile.RetiredWindows;
+
+    /// <summary>1.0 F5 (F5-03): operations the file names that this build holds back until their hardware validation: never applied (<see cref="SetupProfile.HeldBackWindows"/>).</summary>
+    public IReadOnlyList<string> HeldBack => Profile.HeldBackWindows;
 }
 
 /// <summary>A profile read from this machine, the bundle to save beside it (or none), and what that bundle holds.</summary>
@@ -88,7 +91,8 @@ public static class ProfileRunner
         ArgumentNullException.ThrowIfNull(reader);
 
         var apps = installer.BuildPlan(catalog.Packages);
-        var windows = windowsCatalog.Operations.Select(op => WindowsEvaluator.Evaluate(op, reader)).ToList();
+        var pass = reader.ForEvaluationPass(); // 1.0 F0 (F0-02): one pass for the preview
+        var windows = windowsCatalog.Operations.Select(op => WindowsEvaluator.Evaluate(op, pass)).ToList();
         var evaluations = windows.GroupBy(w => w.Operation.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
         var planning = new PlanningContext(windowsCatalog, hardware, reader, id => evaluations.GetValueOrDefault(id));
         var export = ConfigService.Export(includeSettings ? ConfigCatalog.All : [], createdUtc);

@@ -96,6 +96,20 @@ public interface ISystemReader
     GpuFeatureReading? ReadGpuFeature(string vendor, string feature) => null;
 
     /// <summary>
+    /// 1.0 F0 (F0-02): a reader for one evaluation pass (a preview, a plan, the check just before one operation is written). What is costly to read and belongs together (each GPU driver's
+    /// report, which GPU games run on, the displays and their variable refresh) is read once, when first asked, and kept for the pass reader's lifetime only: an immutable snapshot of one
+    /// moment. Everything else is read as usual. It is never kept across passes, and nothing that authorises a write is taken from an earlier pass: the engine's checks just before and
+    /// after a write ask this reader itself, which reads afresh each time. A reader with nothing costly to keep returns itself.
+    /// </summary>
+    ISystemReader ForEvaluationPass() => this;
+
+    /// <summary>
+    /// The facts the variable-refresh set's conditions are judged on (1.0 P6, policy 11 §3): GPU roles, Windows' active displays and what the drivers say about variable refresh; <c>null</c> when
+    /// this reader can't read them (nothing is then planned or written).
+    /// </summary>
+    Mesura.Core.GpuControl.DisplaySyncFacts? ReadDisplaySync() => null;
+
+    /// <summary>
     /// What Windows itself reports for an operation's <see cref="EffectCheck"/>: <c>enabled</c>, <c>disabled</c>, <c>unsupported</c>
     /// (this PC can't use the setting at all), or <c>null</c> when it couldn't be read.
     /// </summary>
@@ -122,6 +136,14 @@ public interface ISystemReader
 }
 
 /// <summary>
+/// 1.0 F0 (F0-02): marks a reader of one evaluation pass (<see cref="ISystemReader.ForEvaluationPass"/>), whose graphics readings are a snapshot taken at the start of the pass. The engine
+/// refuses one: what authorises a write is read afresh, never taken from a pass.
+/// </summary>
+public interface IEvaluationPass
+{
+}
+
+/// <summary>
 /// Reads the settings that only a Windows tool can report (<see cref="SystemSetting"/>). The setup layer owns the tools, so
 /// it implements this and hands it to the state reader.
 /// </summary>
@@ -138,6 +160,9 @@ public interface ISystemSettingSource
     /// child process and not the window. <c>null</c> when this source can't ask (the command line itself reads the driver directly).
     /// </summary>
     GpuFeatureReading? ReadGpuFeature(string vendor, string feature) => null;
+
+    /// <summary>What the graphics drivers say about variable refresh on each display (1.0 P6), asked through Mesura's own command line; <c>null</c> when this source can't ask.</summary>
+    Mesura.Core.GpuControl.VrrAssessment? ReadVrr() => null;
 
     /// <summary>Forgets what was read before.</summary>
     void Refresh();
@@ -174,7 +199,10 @@ public enum OperationState
 }
 
 /// <summary>One setting of an operation as found: its current value, the target, and whether the target is met.</summary>
-public sealed record ItemState(string Target, string Current, string Desired, bool Matches, bool Present);
+/// <param name="Setting">1.0 F2 (F2-01): for a GPU setting with a value, its name (<c>nvidia power-mode</c>); <c>null</c> otherwise.</param>
+/// <param name="RawState">1.0 F2: the reading's own state word (<c>user:1</c>, <c>predefined:5</c>, <c>absent</c>) behind <see cref="Current"/>, so the window can tell a value set outside Mesura.</param>
+/// <param name="RawDesired">1.0 F2: the state word Mesura would write, when known.</param>
+public sealed record ItemState(string Target, string Current, string Desired, bool Matches, bool Present, string? Setting = null, string? RawState = null, string? RawDesired = null);
 
 /// <summary>An operation evaluated against the current state.</summary>
 /// <param name="ReasonCode">
@@ -187,6 +215,9 @@ public sealed record OperationEvaluation(WindowsOperation Operation, OperationSt
 public static class WindowsEvaluator
 {
     public const string NotSet = "(not set)";
+
+    /// <summary>1.0 F0 (F4-01): what a token without an entry reads as on a build where Windows' default for it was never observed.</summary>
+    public const string DefaultUnknown = "(not set; Windows' default not known on this build)";
 
     /// <summary>
     /// The reason code of a built-in app that is neither removed nor put back because Mesura runs as another account than the signed-in user (0.9): Windows
@@ -235,7 +266,7 @@ public static class WindowsEvaluator
 
             if (!holds.Value)
             {
-                return new(op, OperationState.Inapplicable, unmet, []);
+                return new(op, OperationState.Inapplicable, unmet, [], RequirementCode(requirement));
             }
         }
 
@@ -273,6 +304,47 @@ public static class WindowsEvaluator
             var reading = reader.ReadRegistry(setting.Hive, setting.Path, setting.Name);
             unknown |= reading.Unreadable;
             items.Add(RegistryItem(setting, reading));
+        }
+
+        foreach (var token in op.RegistryTokens)
+        {
+            // 1.0 P5: a token inside a shared string. A value Mesura doesn't fully understand (another type, or not strictly Key=Value;) is never interpreted: the state is unknown,
+            // and nothing is written.
+            var reading = reader.ReadRegistry(token.Hive, token.Path, token.Name);
+            var location = $@"{token.Hive}\{token.Path}\{token.Name}";
+            if (reading.Unreadable)
+            {
+                return new(op, OperationState.Unknown, $"{location} couldn't be read, so nothing is changed.", [new ItemState(token.Target, "unknown", token.Value, false, true)]);
+            }
+
+            var tokens = !reading.ValueExists ? TokenString.TryParse(null, out _)
+                : reading.Kind == RegistryKind.String ? TokenString.TryParse(reading.Value, out _)
+                : null;
+            if (tokens is null)
+            {
+                return new(op, OperationState.Unknown,
+                    $"{location} holds a value in a form Mesura doesn't understand (the format isn't documented by Microsoft), so it is left as it is.",
+                    [new ItemState(token.Target, "unrecognized", token.Value, false, true)]);
+            }
+
+            var current = tokens.Get(token.Key);
+            if (current is null && TokenDefaults.For(token.Key, reader) is { Knowledge: not TokenDefaultKnowledge.NotGoverned } fallback)
+            {
+                // 1.0 F0 (F4-01): no entry means Windows' own default. Where that default was observed on this exact build it is the current value, and nothing is written when it is
+                // already the wanted one; elsewhere it isn't known, and the switch is left as it is (never written on a guess, never deleted).
+                if (fallback.Knowledge == TokenDefaultKnowledge.UnknownOnThisBuild)
+                {
+                    return new(op, OperationState.Unknown,
+                        $"{token.Key} has no entry in {location}, so Windows' own default applies, and that default is not known for Windows build {reader.Build}"
+                        + (TokenDefaults.Revision(reader) is { } revision ? $".{revision}" : string.Empty) + "; nothing is changed on a guess.",
+                        [new ItemState(token.Target, DefaultUnknown, token.Value, false, true)], Mesura.Core.Profiles.PlanReason.TokenDefaultUnknown);
+                }
+
+                items.Add(new ItemState(token.Target, $"{NotSet} (Windows' default: {fallback.Value})", token.Value, string.Equals(fallback.Value, token.Value, StringComparison.Ordinal), true));
+                continue;
+            }
+
+            items.Add(new ItemState(token.Target, current ?? NotSet, token.Value, string.Equals(current, token.Value, StringComparison.Ordinal), true));
         }
 
         items.AddRange(op.Services.Select(s => ServiceItem(s, reader.ReadService(s.Name))));
@@ -366,13 +438,57 @@ public static class WindowsEvaluator
                 case GpuAvailability.NoAdapter:
                     return new(op, OperationState.Inapplicable, $"This PC has no {gpu.Vendor.ToUpperInvariant()} graphics adapter.", items, Mesura.Core.Profiles.PlanReason.GpuNone);
                 case GpuAvailability.NoDriver:
-                    return new(op, OperationState.Inapplicable, $"The {gpu.Vendor.ToUpperInvariant()} graphics driver here has no ADLX interface, so {gpu.Label} can't be read or set.", items, Mesura.Core.Profiles.PlanReason.GpuDriver);
+                    return new(op, OperationState.Inapplicable, $"The {gpu.Vendor.ToUpperInvariant()} graphics driver here has no {(gpu.IsNvidia ? "NVAPI driver-settings" : "ADLX")} interface, so {gpu.Label} can't be read or set.", items, Mesura.Core.Profiles.PlanReason.GpuDriver);
+            }
+
+            // 1.0 P1 (G-01): a GPU switch is for the GPU games run on. On a hybrid whose games run on another adapter, or where that can't be established, it is not for this PC,
+            // whatever the driver says about this GPU: never written to an integrated GPU the games don't use, and never on a guess.
+            switch (reading.Target)
+            {
+                case GpuTarget.NotGaming:
+                    return new(op, OperationState.Inapplicable,
+                        $"Not for this PC: {gpu.Label} is a setting of {reading.GpuName ?? $"the {gpu.Vendor.ToUpperInvariant()} GPU"}, and games here don't run on it. {reading.TargetNote}".TrimEnd(),
+                        items, Mesura.Core.Profiles.PlanReason.GpuRoleNotGaming);
+                case GpuTarget.Unknown:
+                    return new(op, OperationState.Inapplicable,
+                        $"Not applied on this PC: Mesura couldn't establish that games run on {reading.GpuName ?? $"the {gpu.Vendor.ToUpperInvariant()} GPU"}, so {gpu.Label} isn't changed on a guess. {reading.TargetNote}".TrimEnd(),
+                        items, Mesura.Core.Profiles.PlanReason.GpuRoleUnknown);
             }
 
             var label = $"{reading.GpuName ?? gpu.Vendor.ToUpperInvariant()}: {gpu.Label}";
+            if (reading.ReasonCode is { } why)
+            {
+                // 1.0 P6: a reason the driver's own state gives (NVIDIA's current global profile is not the Base Profile, R-N5).
+                return new(op, OperationState.Inapplicable, reading.Note ?? $"{gpu.Label} can't be set here.", items, why);
+            }
+
             if (reading.Supported is false)
             {
                 return new(op, OperationState.Inapplicable, $"The driver says {reading.GpuName ?? "this GPU"} doesn't offer {gpu.Label}.", items, Mesura.Core.Profiles.PlanReason.GpuDriver);
+            }
+
+            if (!gpu.IsAntiLag)
+            {
+                // 1.0 P6: a setting with a value (NVIDIA's Base Profile, AMD's frame rate target, SAM, FreeSync), compared as state words. A value worked out from the display (the cap) needs the
+                // display read now; without it nothing is planned.
+                int? cap = null;
+                if (gpu.Computed && (reader.ReadDisplaySync() is not { } facts || (cap = Mesura.Core.GpuControl.DisplaySync.Assess(facts).Cap) is null))
+                {
+                    unknown = true;
+                    items.Add(new ItemState(label, GpuStateWords(reading.State), "a limit worked out from the display's refresh rate (not read)", false, true, gpu.Target, reading.State));
+                    continue;
+                }
+
+                var desired = gpu.DesiredState(cap);
+                if (reading.State is null || desired is null || reading.Supported is null)
+                {
+                    unknown = true;
+                    items.Add(new ItemState(label, "unknown", GpuStateWords(desired), false, true));
+                    continue;
+                }
+
+                items.Add(new ItemState(label, GpuStateWords(reading.State), GpuStateWords(desired), string.Equals(reading.State, desired, StringComparison.Ordinal), true, gpu.Target, reading.State, desired));
+                continue;
             }
 
             if (reading.Supported is null || reading.Enabled is null)
@@ -384,12 +500,14 @@ public static class WindowsEvaluator
 
             if (gpu.Enabled && gpu.Feature == GpuSetting.AntiLag && reading.Level is not 0)
             {
-                // Only the original Anti-Lag (level 0) is ever on. Anti-Lag Next (level 1) is a different feature and is never selected or changed; a level that can't be read is not guessed.
+                // Only the original Anti-Lag (level 0) is ever on. Anti-Lag Next (level 1) is a different feature and is never selected or changed; a level that can't be read is not guessed,
+                // and the reason says so (1.0 P1, G-01: an older driver may not offer the interface that reports the level).
                 if (reading.Level is null)
                 {
-                    unknown = true;
                     items.Add(new ItemState(label, "unknown", wantedWord, false, true));
-                    continue;
+                    return new(op, OperationState.Unknown,
+                        $"The driver doesn't report which {gpu.Label} level {reading.GpuName ?? "this GPU"} has selected, so Mesura doesn't turn {gpu.Label} on blind (only the original level is ever turned on).",
+                        items, Mesura.Core.Profiles.PlanReason.GpuLevelUnreadable);
                 }
 
                 return new(op, OperationState.Blocked, reading.Level is 1
@@ -481,6 +599,25 @@ public static class WindowsEvaluator
     public static bool? RequirementHolds(DeviceRequirement requirement, ISystemReader reader)
     {
         ArgumentNullException.ThrowIfNull(reader);
+        if (requirement is DeviceRequirement.SingleDisplay or DeviceRequirement.DisplayOnGamingGpu or DeviceRequirement.VrrActive or DeviceRequirement.RefreshAtMax or DeviceRequirement.AnyVrrActive)
+        {
+            // 1.0 P6: read fresh each time (the display, its refresh rate and its variable refresh can change between the plan and the write).
+            if (reader.ReadDisplaySync() is not { } facts)
+            {
+                return null;
+            }
+
+            var verdict = Mesura.Core.GpuControl.DisplaySync.Assess(facts);
+            return requirement switch
+            {
+                DeviceRequirement.SingleDisplay => verdict.Single,
+                DeviceRequirement.DisplayOnGamingGpu => verdict.OnGamingGpu,
+                DeviceRequirement.VrrActive => verdict.VrrActive,
+                DeviceRequirement.RefreshAtMax => verdict.AtHighestRefresh,
+                _ => verdict.AnyVrrActive,
+            };
+        }
+
         return requirement switch
         {
             DeviceRequirement.NoBattery => reader.HasBattery is null ? null : !reader.HasBattery.Value,
@@ -490,6 +627,36 @@ public static class WindowsEvaluator
             _ => reader.ModernStandby is null ? null : !reader.ModernStandby.Value,
         };
     }
+
+    /// <summary>A GPU state word (<see cref="GpuSetting.DesiredState"/>) as a preview shows it: <c>user:1</c> is "1, set in the profile", <c>on:138</c> is "on at 138 FPS".</summary>
+    public static string GpuStateWords(string? state)
+    {
+        if (state is null)
+        {
+            return "unknown";
+        }
+
+        var (kind, value) = state.IndexOf(':', StringComparison.Ordinal) is var at and > 0 ? (state[..at], state[(at + 1)..]) : (state, "");
+        return kind switch
+        {
+            "user" => $"{value} (set in the Base Profile)",
+            "absent" => "not set (the driver's default)",
+            "predefined" => $"{value} (NVIDIA's predefined value)",
+            "inherited" => $"{value} (inherited from another profile)",
+            "on" when value.Length > 0 => $"on at {value} FPS",
+            _ => state,
+        };
+    }
+
+    /// <summary>The plan's reason code for an unmet display requirement (1.0 P6, research 07-H.3); the older requirements are worded by the planner from the operation.</summary>
+    private static string? RequirementCode(DeviceRequirement requirement) => requirement switch
+    {
+        DeviceRequirement.SingleDisplay => Mesura.Core.Profiles.PlanReason.DisplayMulti,
+        DeviceRequirement.DisplayOnGamingGpu => Mesura.Core.Profiles.PlanReason.GpuRoleDisplayMismatch,
+        DeviceRequirement.VrrActive or DeviceRequirement.AnyVrrActive => Mesura.Core.Profiles.PlanReason.DisplayNotVrr,
+        DeviceRequirement.RefreshAtMax => Mesura.Core.Profiles.PlanReason.DisplayRefreshBelowMax,
+        _ => null,
+    };
 
     private static (string Unmet, string Unread) RequirementWords(DeviceRequirement requirement) => requirement switch
     {
@@ -501,6 +668,16 @@ public static class WindowsEvaluator
             "Couldn't tell how much memory this PC has, so it is left alone."),
         DeviceRequirement.HybridCpu => ("This PC's processor has one kind of core, so a preference between core types means nothing here.",
             "Couldn't tell whether this processor has more than one kind of core, so it is left alone."),
+        DeviceRequirement.SingleDisplay => ("More than one display is active: a driver frame limit is one number for every display, and no single limit is right for two, so the variable-refresh set is left out.",
+            "Couldn't read which displays are active, so the variable-refresh set is left alone."),
+        DeviceRequirement.DisplayOnGamingGpu => ("The display is connected to another graphics adapter than the one games run on, so how frames reach it is ambiguous; the variable-refresh set is left out.",
+            "Couldn't establish which adapter games run on or which drives the display, so the variable-refresh set is left alone."),
+        DeviceRequirement.VrrActive => ("Variable refresh (G-SYNC, G-SYNC Compatible or FreeSync) is not on for this display; Mesura fits the driver to variable refresh you turned on, and never limits frames without it.",
+            "Couldn't read from the graphics driver whether variable refresh is on for this display, so nothing is changed on a guess."),
+        DeviceRequirement.RefreshAtMax => ("The display runs below the highest refresh rate Windows offers; a limit worked out for this rate would be wrong once it is raised, so set the highest rate first.",
+            "Couldn't read the display's refresh rate or the highest one offered, so no limit is worked out."),
+        DeviceRequirement.AnyVrrActive => ("No display has variable refresh on, so Windows' variable refresh switch would change nothing here.",
+            "Couldn't read from the graphics drivers whether any display has variable refresh on, so the switch is left alone."),
         _ => ("This is a Modern Standby PC: Windows offers only the Balanced plan here; use Settings > System > Power > Power mode instead.",
             "Couldn't tell whether this is a Modern Standby PC, so it is left alone."),
     };

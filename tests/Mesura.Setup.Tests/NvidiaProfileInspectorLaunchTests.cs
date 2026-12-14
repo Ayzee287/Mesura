@@ -75,6 +75,9 @@ public sealed class NvidiaProfileInspectorLaunchTests : IDisposable
         <Settings><ProfileSetting><SettingNameInfo /><SettingID>11306135</SettingID><SettingValue>{value}</SettingValue><ValueType>Dword</ValueType></ProfileSetting></Settings></Profile></ArrayOfProfile>
         """)];
 
+    /// <summary>The check for the file as it is now: what the caller vouches for (2026-12-12: an import always names the file it may import).</summary>
+    private static ImportCheck CheckOf(string path) => ImportCheck.Of(File.ReadAllBytes(path));
+
     private static byte[] EmptyNip() => [0xFF, 0xFE, .. Encoding.Unicode.GetBytes("""<?xml version="1.0" encoding="utf-16"?><ArrayOfProfile />""")];
 
     private sealed record Call(string Executable, string[] Arguments, string Directory, bool AsShellUser, byte[]? ImportedBytes, string? ImportedFrom);
@@ -216,7 +219,7 @@ public sealed class NvidiaProfileInspectorLaunchTests : IDisposable
         File.WriteAllBytes(nip, Nip("20480"));
         var process = new FakeToolProcess();
 
-        var error = Tools(process).MergeImport(inspector, nip, CancellationToken.None);
+        var error = Tools(process).MergeImport(inspector, nip, CheckOf(nip), CancellationToken.None);
 
         Assert.Null(error);
         var call = Assert.Single(process.Calls);
@@ -236,7 +239,7 @@ public sealed class NvidiaProfileInspectorLaunchTests : IDisposable
         File.WriteAllBytes(nip, Nip("20480"));
         var process = new FakeToolProcess();
 
-        var error = Tools(process).MergeImport(inspector, nip, CancellationToken.None);
+        var error = Tools(process).MergeImport(inspector, nip, CheckOf(nip), CancellationToken.None);
 
         Assert.Empty(process.Calls); // nothing started: whoever replaced the file would have got administrator rights
         Assert.Contains("can't be confirmed as the official release", error, StringComparison.Ordinal);
@@ -254,7 +257,7 @@ public sealed class NvidiaProfileInspectorLaunchTests : IDisposable
         File.WriteAllBytes(nip, Nip("1"));
         var process = new FakeToolProcess();
 
-        var error = Tools(process).MergeImport(inspector, nip, CancellationToken.None);
+        var error = Tools(process).MergeImport(inspector, nip, CheckOf(nip), CancellationToken.None);
 
         Assert.Empty(process.Calls);
         Assert.Contains("can't be confirmed as the official release", error, StringComparison.Ordinal);
@@ -270,7 +273,7 @@ public sealed class NvidiaProfileInspectorLaunchTests : IDisposable
         var verifier = new FakeVerifier(official: true);
         var process = new FakeToolProcess();
 
-        var error = Tools(process, stager: Stager(verifier: verifier)).MergeImport(inspector, nip, CancellationToken.None);
+        var error = Tools(process, stager: Stager(verifier: verifier)).MergeImport(inspector, nip, CheckOf(nip), CancellationToken.None);
 
         Assert.Null(error); // nobody had to add a hash
         Assert.Equal([Convert.ToHexString(SHA256.HashData(newer))], verifier.Asked);
@@ -285,7 +288,7 @@ public sealed class NvidiaProfileInspectorLaunchTests : IDisposable
         File.WriteAllBytes(nip, Nip("1"));
         var verifier = new FakeVerifier();
 
-        Assert.Null(Tools(new FakeToolProcess(), stager: Stager(verifier: verifier)).MergeImport(inspector, nip, CancellationToken.None));
+        Assert.Null(Tools(new FakeToolProcess(), stager: Stager(verifier: verifier)).MergeImport(inspector, nip, CheckOf(nip), CancellationToken.None));
 
         Assert.Empty(verifier.Asked);
     }
@@ -298,7 +301,7 @@ public sealed class NvidiaProfileInspectorLaunchTests : IDisposable
         File.WriteAllBytes(nip, Nip("1"));
         var process = new FakeToolProcess();
 
-        var error = Tools(process, stager: Stager(verifier: new FakeVerifier(reason: "GitHub could not be reached to check it"))).MergeImport(inspector, nip, CancellationToken.None);
+        var error = Tools(process, stager: Stager(verifier: new FakeVerifier(reason: "GitHub could not be reached to check it"))).MergeImport(inspector, nip, CheckOf(nip), CancellationToken.None);
 
         Assert.Empty(process.Calls);
         Assert.Contains("GitHub could not be reached", error, StringComparison.Ordinal);
@@ -313,12 +316,12 @@ public sealed class NvidiaProfileInspectorLaunchTests : IDisposable
         File.WriteAllBytes(nip, Nip("1"));
         var process = new FakeToolProcess();
 
-        Assert.NotNull(Tools(process).MergeImport(gone, nip, CancellationToken.None));
+        Assert.NotNull(Tools(process).MergeImport(gone, nip, CheckOf(nip), CancellationToken.None));
 
         var locked = Place(_wingetUser, GenuineExe);
         using (new FileStream(locked.Path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) // another program holds it exclusively
         {
-            var error = Tools(process).MergeImport(locked, nip, CancellationToken.None);
+            var error = Tools(process).MergeImport(locked, nip, CheckOf(nip), CancellationToken.None);
             Assert.Contains("couldn't be read", error, StringComparison.Ordinal);
         }
 
@@ -340,7 +343,7 @@ public sealed class NvidiaProfileInspectorLaunchTests : IDisposable
             return new ToolRun(true, false, 0, null);
         };
 
-        Assert.Null(Tools(process).MergeImport(inspector, nip, CancellationToken.None));
+        Assert.Null(Tools(process).MergeImport(inspector, nip, CheckOf(nip), CancellationToken.None));
 
         Assert.DoesNotContain("nvidiaProfileInspector.exe.config", seen);
         Assert.Contains("nvidiaProfileInspector.exe", seen);
@@ -354,7 +357,7 @@ public sealed class NvidiaProfileInspectorLaunchTests : IDisposable
         File.WriteAllBytes(nip, Nip("1"));
         var process = new FakeToolProcess { Outcome = _ => new ToolRun(false, false, 0, "The operation was canceled by the user") };
 
-        var error = Tools(process).MergeImport(inspector, nip, CancellationToken.None);
+        var error = Tools(process).MergeImport(inspector, nip, CheckOf(nip), CancellationToken.None);
 
         Assert.Contains("didn't start", error, StringComparison.Ordinal);
         Assert.Contains("canceled by the user", error, StringComparison.Ordinal);
@@ -368,7 +371,7 @@ public sealed class NvidiaProfileInspectorLaunchTests : IDisposable
         File.WriteAllBytes(nip, Nip("1"));
         var process = new FakeToolProcess { Outcome = _ => new ToolRun(true, true, 0, null) };
 
-        var error = Tools(process).MergeImport(inspector, nip, CancellationToken.None);
+        var error = Tools(process).MergeImport(inspector, nip, CheckOf(nip), CancellationToken.None);
 
         Assert.Contains("may be showing a message", error, StringComparison.Ordinal);
     }
@@ -394,11 +397,11 @@ public sealed class NvidiaProfileInspectorLaunchTests : IDisposable
         var process = new FakeToolProcess();
         var tools = Tools(process);
 
-        Assert.NotNull(tools.MergeImport(inspector, nip, CancellationToken.None)); // refused
+        Assert.NotNull(tools.MergeImport(inspector, nip, CheckOf(nip), CancellationToken.None)); // refused
         Assert.Empty(process.Calls);
 
         File.WriteAllBytes(inspector.Path, GenuineExe); // the genuine release is put back
-        Assert.Null(tools.MergeImport(inspector, nip, CancellationToken.None));
+        Assert.Null(tools.MergeImport(inspector, nip, CheckOf(nip), CancellationToken.None));
         Assert.Single(process.Calls);
     }
 
@@ -417,5 +420,115 @@ public sealed class NvidiaProfileInspectorLaunchTests : IDisposable
 
         Assert.Equal(System.Security.AccessControl.FileSystemRights.ReadAndExecute, grants.Single(g => g.Who.Equals(users)).Rights);
         Assert.All(grants.Where(g => !g.Who.Equals(users)), g => Assert.Equal(System.Security.AccessControl.FileSystemRights.FullControl, g.Rights));
+    }
+
+    // ---- 2026-12-12: an import runs only on a copy that is the checked file; the backup is exported only by the administrator route ----
+
+    [Fact]
+    public void An_import_whose_file_changed_after_it_was_checked_starts_nothing_and_leaves_no_copy()
+    {
+        var inspector = Place(_wingetUser, GenuineExe);
+        var nip = Path.Combine(_root, "backup.nip");
+        File.WriteAllBytes(nip, Nip("10240"));
+        var check = CheckOf(nip); // checked ...
+        File.WriteAllBytes(nip, Nip("99999")); // ... then replaced before the import, same length
+        var process = new FakeToolProcess();
+
+        var error = Tools(process).MergeImport(inspector, nip, check, CancellationToken.None);
+
+        Assert.Contains("isn't the file Mesura checked", error, StringComparison.Ordinal);
+        Assert.Empty(process.Calls);
+        Assert.All(_staged, f => Assert.False(Directory.Exists(f) && Directory.GetFiles(f, "import.nip").Length > 0));
+    }
+
+    [Fact]
+    public void An_import_whose_file_grew_after_it_was_checked_starts_nothing()
+    {
+        var inspector = Place(_programFiles, GenuineExe);
+        var nip = Path.Combine(_root, "backup.nip");
+        File.WriteAllBytes(nip, Nip("1"));
+        var check = CheckOf(nip);
+        File.AppendAllText(nip, " ");
+        var process = new FakeToolProcess();
+
+        Assert.NotNull(Tools(process).MergeImport(inspector, nip, check, CancellationToken.None));
+        Assert.Empty(process.Calls);
+    }
+
+    [Fact]
+    public void What_the_tool_reads_is_the_checked_copy_in_the_protected_folder_so_changing_the_source_afterwards_reaches_nothing()
+    {
+        var inspector = Place(_wingetUser, GenuineExe);
+        var nip = Path.Combine(_root, "backup.nip");
+        File.WriteAllBytes(nip, Nip("10240"));
+        var original = File.ReadAllBytes(nip);
+        var process = new FakeToolProcess();
+        var tools = Tools(process);
+
+        Assert.Null(tools.MergeImport(inspector, nip, CheckOf(nip), CancellationToken.None));
+
+        var call = Assert.Single(process.Calls);
+        Assert.StartsWith(_staged.Single(), call.ImportedFrom!, StringComparison.OrdinalIgnoreCase);
+        Assert.NotEqual(nip, call.ImportedFrom);
+        Assert.Equal(original, call.ImportedBytes); // the bytes compared are the bytes imported
+    }
+
+    [Fact]
+    public void Without_administrator_rights_no_import_starts_at_all()
+    {
+        var inspector = Place(_wingetUser, GenuineExe);
+        var nip = Path.Combine(_root, "backup.nip");
+        File.WriteAllBytes(nip, Nip("1"));
+        var process = new FakeToolProcess();
+
+        var error = Tools(process, elevated: false).MergeImport(inspector, nip, CheckOf(nip), CancellationToken.None);
+
+        Assert.Contains("isn't running as administrator", error, StringComparison.Ordinal);
+        Assert.Empty(process.Calls);
+    }
+
+    [Fact]
+    public void The_backup_export_from_a_winget_user_copy_runs_only_the_verified_copy_elevated_never_the_users_token()
+    {
+        var inspector = Place(_wingetUser, GenuineExe);
+        var process = new FakeToolProcess();
+
+        var export = Tools(process).ExportTrusted(inspector, CancellationToken.None);
+
+        Assert.NotNull(export.Content);
+        var call = Assert.Single(process.Calls);
+        Assert.False(call.AsShellUser);
+        Assert.StartsWith(_staged.Single(), call.Executable, StringComparison.OrdinalIgnoreCase); // its export file is written in the protected folder, beside the copy
+        Assert.Empty(Directory.GetFiles(_wingetUser, "CustomProfiles_*")); // nothing is read from the user's folder
+    }
+
+    [Fact]
+    public void The_backup_export_never_falls_back_to_the_user_token_when_no_verified_copy_can_be_made()
+    {
+        var inspector = Place(_wingetUser, SwappedExe);
+        var process = new FakeToolProcess();
+
+        var export = Tools(process).ExportTrusted(inspector, CancellationToken.None);
+
+        Assert.Null(export.Content);
+        Assert.Contains("can't be confirmed as the official release", export.Error, StringComparison.Ordinal);
+        Assert.Empty(process.Calls);
+    }
+
+    [Fact]
+    public void The_backup_export_from_a_protected_install_runs_it_as_it_is_and_without_administrator_rights_none_runs()
+    {
+        var installed = Place(_programFiles, GenuineExe);
+        var process = new FakeToolProcess();
+
+        Assert.NotNull(Tools(process).ExportTrusted(installed, CancellationToken.None).Content);
+        Assert.Equal(installed.Path, Assert.Single(process.Calls).Executable);
+        Assert.False(process.Calls[0].AsShellUser);
+
+        var notElevated = new FakeToolProcess();
+        var refused = Tools(notElevated, elevated: false).ExportTrusted(installed, CancellationToken.None);
+        Assert.Null(refused.Content);
+        Assert.Contains("isn't running as administrator", refused.Error, StringComparison.Ordinal);
+        Assert.Empty(notElevated.Calls);
     }
 }

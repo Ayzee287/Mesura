@@ -53,12 +53,16 @@ public sealed class ResizableBarAdvisorTests
     }
 
     [Fact]
-    public void A_large_window_with_the_amd_drivers_own_switch_off_is_the_one_thing_mesura_can_change()
+    public void A_large_window_with_the_amd_drivers_own_switch_off_is_the_one_thing_left_and_mesura_does_not_offer_its_held_back_write()
     {
         var a = ResizableBarAdvisor.Assess(Facts(Radeon(16UL << 30, 0x7000_0000_0000)), new DriverBarState(true, false));
 
         Assert.Equal(BarVerdict.DriverSwitchOff, a.Verdict);
-        Assert.True(a.MesuraCanChangeIt);
+        // F5-02 (owner decision D1): with the AMD switch off (as tests run) Mesura's SAM write is held back until HW-A3, so the answer offers no write and says why.
+        Assert.True(Mesura.Core.GpuControl.GraphicsValidation.CommandLineWriteHeldBack("amd", "sam"));
+        Assert.False(a.MesuraCanChangeIt);
+        Assert.Contains("held back in this build until it is validated on a real Radeon (HW-A3, OD-5)", a.Reason, StringComparison.Ordinal);
+        Assert.DoesNotContain("the one part Mesura can do", a.Reason, StringComparison.Ordinal);
         Assert.Equal("Off", State(a, "Driver"));
     }
 

@@ -63,6 +63,102 @@ internal static class AdapterCollector
         }
     }
 
+    /// <summary>
+    /// The adapters' ids (LUIDs, as in <see cref="GraphicsAdapter.AdapterId"/>) in Windows' own high-performance order (1.0 P1, GPU roles): <c>IDXCoreAdapterList::Sort</c> with
+    /// <c>DXCoreAdapterPreference::Hardware</c> then <c>HighPerformance</c>, the order in which Windows offers adapters to an application that asks for high performance. Read only. <c>null</c> with the reason when
+    /// the running Windows does not support that preference or the list could not be sorted: the order of enumeration is never passed off as this order.
+    /// </summary>
+    public static unsafe IReadOnlyList<string>? HighPerformanceOrder(out string? problem)
+    {
+        problem = null;
+        var factoryId = typeof(IDXCoreAdapterFactory).GUID;
+        var created = PInvoke.DXCoreCreateAdapterFactory(&factoryId, out var factoryObject);
+        if (created.Failed)
+        {
+            problem = Win32Errors.Describe("DXCoreCreateAdapterFactory", created.Value);
+            return null;
+        }
+
+        var factory = (IDXCoreAdapterFactory)factoryObject;
+        IDXCoreAdapterList? list = null;
+        try
+        {
+            factory.CreateAdapterList([PInvoke.DXCORE_ADAPTER_ATTRIBUTE_D3D11_GRAPHICS], out IDXCoreAdapterList graphicsAdapters);
+            list = graphicsAdapters;
+            var pointer = Marshal.GetComInterfaceForObject<IDXCoreAdapterList, IDXCoreAdapterList>(list);
+            try
+            {
+                // IUnknown (0–2), GetAdapter (3), GetAdapterCount (4), IsStale (5), GetFactory (6), Sort (7), IsAdapterPreferenceSupported (8): dxcore_interface.h, the same order as the
+                // generated interface. IsAdapterPreferenceSupported returns a one-byte C++ bool, so only the low byte is read (see IsPropertySupported below).
+                var vtable = *(void***)pointer;
+                var isSupported = (delegate* unmanaged[Stdcall]<nint, uint, byte>)vtable[8];
+                if (isSupported(pointer, HardwarePreference) == 0 || isSupported(pointer, HighPerformancePreference) == 0)
+                {
+                    problem = string.Create(CultureInfo.InvariantCulture, $"DXCore does not support the high-performance adapter order on Windows build {Environment.OSVersion.Version.Build}");
+                    return null;
+                }
+
+                // Hardware first, then high performance: DXCore's documented pattern, and the order DXGI's EnumAdapterByGpuPreference(HIGH_PERFORMANCE) gives (on this development PC
+                // HighPerformance alone ranked the Basic Render Driver first; the rule only ranks hardware adapters, so either way it picks the same one).
+                var preferences = stackalloc uint[] { HardwarePreference, HighPerformancePreference };
+                var sort = (delegate* unmanaged[Stdcall]<nint, uint, uint*, int>)vtable[7];
+                var sorted = sort(pointer, 2, preferences);
+                if (sorted < 0)
+                {
+                    problem = Win32Errors.Describe("IDXCoreAdapterList.Sort(Hardware, HighPerformance)", sorted);
+                    return null;
+                }
+            }
+            finally
+            {
+                Marshal.Release(pointer);
+            }
+
+            var order = new List<string>();
+            var count = list.GetAdapterCount();
+            for (uint i = 0; i < count; i++)
+            {
+                list.GetAdapter(i, out IDXCoreAdapter adapter);
+                try
+                {
+                    var luid = Property(adapter, DXCoreAdapterProperty.InstanceLuid, static data => MemoryMarshal.Read<LUID>(data));
+                    if (!luid.IsKnown)
+                    {
+                        problem = $"An adapter's InstanceLuid could not be read while reading the high-performance order: {luid.Detail}";
+                        return null;
+                    }
+
+                    order.Add(DisplayConfig.FormatAdapterId(luid.Value));
+                }
+                finally
+                {
+                    Marshal.ReleaseComObject(adapter);
+                }
+            }
+
+            return order;
+        }
+        catch (COMException e)
+        {
+            problem = Win32Errors.Describe("DXCore high-performance order", e.HResult);
+            return null;
+        }
+        finally
+        {
+            if (list is not null)
+            {
+                Marshal.ReleaseComObject(list);
+            }
+
+            Marshal.ReleaseComObject(factory);
+        }
+    }
+
+    /// <summary><c>DXCoreAdapterPreference</c> values (dxcore_interface.h: Hardware = 0, MinimumPower = 1, HighPerformance = 2).</summary>
+    private const uint HardwarePreference = 0;
+
+    private const uint HighPerformancePreference = 2;
+
     private static GraphicsAdapter Read(IDXCoreAdapter adapter)
     {
         var luid = Property(adapter, DXCoreAdapterProperty.InstanceLuid, static data => MemoryMarshal.Read<LUID>(data));

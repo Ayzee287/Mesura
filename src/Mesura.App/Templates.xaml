@@ -134,6 +134,9 @@
                        Visibility="{Binding Limitations, Converter={StaticResource Presence}}" />
             <TextBlock Text="{Binding Limitations}" Style="{StaticResource Caption}" LineHeight="18"
                        Visibility="{Binding Limitations, Converter={StaticResource Presence}}" />
+            <!-- 1.0 F2 (F2-01, OD-1): said only when a value set outside Mesura would be replaced. -->
+            <TextBlock Text="{Binding OutsideValueNote}" Style="{StaticResource Caption}" LineHeight="18" Margin="0,6,0,0"
+                       Visibility="{Binding OutsideValueNote, Converter={StaticResource Presence}}" />
             <TextBlock Text="{l:T Details.Consequence}" Style="{StaticResource Tertiary}" Margin="0,10,0,2"
                        Visibility="{Binding Consequence, Converter={StaticResource Presence}}" />
             <TextBlock Text="{Binding Consequence}" Style="{StaticResource Caption}" LineHeight="18"
@@ -303,4 +306,93 @@
                 </Border>
             </Grid>
         </DataTemplate>
+
+    <!-- The System page's cards (moved here in 1.0 P1 so the read-only Graphics page shows its facts the same way): a label and value row, a meter, a group, a card, a column. -->
+    <!-- A label and its value. A value that couldn't be read says so, dimmed. -->
+    <DataTemplate x:Key="InfoRowTemplate" DataType="{x:Type l:InfoRow}">
+        <Grid Margin="0,0,0,7">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="132" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="{Binding Label}" Style="{StaticResource Tertiary}" FontSize="12.5" Margin="0,1,12,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding Label}" />
+            <TextBlock x:Name="Value" Grid.Column="1" Text="{Binding Value}" Style="{StaticResource Body}" FontSize="13" LineHeight="18" TextWrapping="Wrap" />
+        </Grid>
+        <DataTemplate.Triggers>
+            <DataTrigger Binding="{Binding Missing}" Value="True">
+                <Setter TargetName="Value" Property="Foreground" Value="{StaticResource TextTertiary}" />
+                <Setter TargetName="Value" Property="FontStyle" Value="Italic" />
+            </DataTrigger>
+        </DataTemplate.Triggers>
+    </DataTemplate>
+
+    <!-- A measured share: a label and its caption, then the bar. -->
+    <DataTemplate x:Key="InfoBarTemplate" DataType="{x:Type l:InfoBar}">
+        <StackPanel Margin="0,2,0,10">
+            <Grid>
+                <TextBlock Text="{Binding Label}" Style="{StaticResource Body}" FontSize="13" />
+                <TextBlock Text="{Binding Caption}" Style="{StaticResource Caption}" HorizontalAlignment="Right" />
+            </Grid>
+            <ProgressBar Style="{StaticResource Meter}" Value="{Binding Fraction, Mode=OneWay}" Maximum="1" Margin="0,6,0,0"
+                         Foreground="{Binding Tone, Converter={StaticResource StateBrush}}" />
+        </StackPanel>
+    </DataTemplate>
+
+    <DataTemplate x:Key="InfoGroupTemplate" DataType="{x:Type l:InfoGroup}">
+        <StackPanel Margin="0,0,0,6">
+            <Grid Margin="0,2,0,8" Visibility="{Binding HasHeading, Converter={StaticResource BoolToVisibility}}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding Heading}" Style="{StaticResource BodyStrong}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Heading}" />
+                <Border Grid.Column="1" Style="{StaticResource Pill}" Background="{StaticResource NeutralSubtle}" Margin="10,0,0,0"
+                        Visibility="{Binding HasBadge, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Text="{Binding Badge}" Style="{StaticResource PillText}" Foreground="{StaticResource TextSecondary}" />
+                </Border>
+            </Grid>
+            <ItemsControl ItemsSource="{Binding Rows}" ItemTemplate="{StaticResource InfoRowTemplate}" Focusable="False" />
+            <ItemsControl ItemsSource="{Binding Bars}" ItemTemplate="{StaticResource InfoBarTemplate}" Focusable="False" />
+        </StackPanel>
+    </DataTemplate>
+
+    <DataTemplate x:Key="InfoCardTemplate" DataType="{x:Type l:InfoCard}">
+        <l:GlowBorder x:Name="Root" Style="{StaticResource GlowCard}" Padding="20,18,20,12" Margin="0,0,14,14" VerticalAlignment="Top">
+            <StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
+                    <Border Style="{StaticResource IconTile}" Width="32" Height="32" CornerRadius="10" VerticalAlignment="Center">
+                        <TextBlock Style="{StaticResource Icon}" Text="{Binding Glyph}" FontSize="15" HorizontalAlignment="Center" Foreground="{StaticResource AccentHover}" />
+                    </Border>
+                    <TextBlock Text="{Binding Title}" Style="{StaticResource Tertiary}" FontSize="13" FontWeight="Medium" Margin="12,0,0,0" VerticalAlignment="Center" />
+                </StackPanel>
+                <!-- What the card is about, large: a name wraps rather than being cut, a total is set in the expressive italic. -->
+                <TextBlock x:Name="Headline" Text="{Binding Headline}" FontFamily="{StaticResource DisplayFont}" FontSize="17" FontWeight="Medium" TextWrapping="Wrap" LineHeight="22"
+                           Visibility="{Binding HasHeadline, Converter={StaticResource BoolToVisibility}}" />
+                <TextBlock Text="{Binding Sub}" Style="{StaticResource Caption}" Margin="0,3,0,0" TextWrapping="Wrap"
+                           Visibility="{Binding HasSub, Converter={StaticResource BoolToVisibility}}" />
+                <ItemsControl ItemsSource="{Binding Groups}" ItemTemplate="{StaticResource InfoGroupTemplate}" Focusable="False" Margin="0,14,0,0" />
+            </StackPanel>
+        </l:GlowBorder>
+        <DataTemplate.Triggers>
+            <DataTrigger Binding="{Binding Key}" Value="memory">
+                <Setter TargetName="Headline" Property="FontFamily" Value="{StaticResource ExpressiveFont}" />
+                <Setter TargetName="Headline" Property="FontStyle" Value="Italic" />
+                <Setter TargetName="Headline" Property="FontWeight" Value="Light" />
+                <Setter TargetName="Headline" Property="FontSize" Value="34" />
+                <Setter TargetName="Headline" Property="LineHeight" Value="38" />
+            </DataTrigger>
+            <DataTrigger Binding="{Binding Key}" Value="storage">
+                <Setter TargetName="Headline" Property="FontFamily" Value="{StaticResource ExpressiveFont}" />
+                <Setter TargetName="Headline" Property="FontStyle" Value="Italic" />
+                <Setter TargetName="Headline" Property="FontWeight" Value="Light" />
+                <Setter TargetName="Headline" Property="FontSize" Value="34" />
+                <Setter TargetName="Headline" Property="LineHeight" Value="38" />
+            </DataTrigger>
+        </DataTemplate.Triggers>
+    </DataTemplate>
+
+    <!-- One column of cards. -->
+    <DataTemplate x:Key="CardColumn">
+        <ItemsControl ItemsSource="{Binding}" ItemTemplate="{StaticResource InfoCardTemplate}" Focusable="False" />
+    </DataTemplate>
 </ResourceDictionary>

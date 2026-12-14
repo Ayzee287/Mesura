@@ -91,6 +91,13 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        // 1.0 F0 (F7-03): while any experimental switch is on, a person at the console is told which, before anything else. The window's own command line (its standard error is read by
+        // the window, which shows its own notice) and scripts that capture standard error aren't told again.
+        if (!Console.IsErrorRedirected && Experimental.Notice() is { } notice)
+        {
+            Console.Error.WriteLine(notice);
+        }
+
         var command = Parse(args, out var usageError);
         if (command is null)
         {

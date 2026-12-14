@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Mesura.Core.GpuControl;
 using Mesura.Core.Setup;
 using Mesura.Core.Windows;
 
@@ -6,10 +7,18 @@ namespace Mesura.Setup.Windows;
 
 /// <summary>One interrupted run found and turned into a history record (or found to have nothing left to undo).</summary>
 /// <param name="Record">The rebuilt record, or <c>null</c> when every change it began was found not made (nothing to undo).</param>
-public sealed record RecoveredRun(string RunId, string Operation, SetupRun? Record, RunJournalFindings Findings, bool Torn);
+/// <param name="Vendor">1.0 F0 (F0-05): what was done with the NVIDIA and AMD writer records of the GPU changes found never made.</param>
+public sealed record RecoveredRun(string RunId, string Operation, SetupRun? Record, RunJournalFindings Findings, bool Torn, IReadOnlyList<VendorSettlement>? Vendor = null)
+{
+    /// <summary>The writer records recovery settled to NotWritten.</summary>
+    public int VendorSettled => Vendor?.Count(v => v.Outcome == VendorSettlementOutcome.Settled) ?? 0;
+}
 
 /// <summary>What one recovery pass did: runs recovered, journals still in use by a live run, and journals it couldn't handle (kept as they are).</summary>
-public sealed record RecoveryReport(IReadOnlyList<RecoveredRun> Recovered, IReadOnlyList<string> StillRunning, IReadOnlyList<string> Problems)
+/// <param name="Deferred">
+/// 1.0 F0 (F0-03): why the pass didn't run at all, when another Mesura change held the write lock: nothing was read or written, every journal is kept, and the next pass looks again.
+/// </param>
+public sealed record RecoveryReport(IReadOnlyList<RecoveredRun> Recovered, IReadOnlyList<string> StillRunning, IReadOnlyList<string> Problems, string? Deferred = null)
 {
     public static readonly RecoveryReport None = new([], [], []);
 
@@ -26,6 +35,19 @@ public sealed record RecoveryReport(IReadOnlyList<RecoveredRun> Recovered, IRead
 /// </summary>
 public static class RunRecovery
 {
+    /// <summary>
+    /// 1.0 F0 (F0-03): the same, under the machine-wide write lock, so recovery never reads a run's changes while another Mesura process is making or undoing them. When another change
+    /// holds the lock, nothing is read or written and the report says it was deferred; the journals stay for the next pass.
+    /// </summary>
+    public static RecoveryReport Recover(SetupStore store, Func<RecordedChange, ChangeState> check, Func<int, long, bool> isAlive, Func<DateTimeOffset> clock, SystemWriteLock writeLock)
+    {
+        ArgumentNullException.ThrowIfNull(writeLock);
+        using var lease = writeLock.TryAcquire("recovery");
+        return lease.Acquired
+            ? Recover(store, check, isAlive, clock)
+            : new RecoveryReport([], [], [], $"Unfinished runs weren't looked for: {lease.Note ?? "another Mesura change is running"}. They are looked for again next time.");
+    }
+
     /// <param name="check">Where a recorded change stands now (<see cref="WindowsConfigurator.Check"/>), read with a fresh reader.</param>
     /// <param name="isAlive">Whether the process that wrote a journal is still running (id, start ticks); <see cref="ProcessIsAlive"/> outside tests.</param>
     public static RecoveryReport Recover(SetupStore store, Func<RecordedChange, ChangeState> check, Func<int, long, bool> isAlive, Func<DateTimeOffset> clock)
@@ -87,14 +109,25 @@ public static class RunRecovery
                     }
                 }
 
-                var record = RunJournal.Recover(journal, SafeCheck(check), existing, SetupRun.Stamp(clock()), out var findings);
+                // 1.0 F0 (F0-05): what the engine's fresh reading found for each change, so the writer records of GPU changes never made can be settled below.
+                var safe = SafeCheck(check);
+                var states = new List<(RecordedChange Change, ChangeState State)>();
+                var stamp = SetupRun.Stamp(clock());
+                var record = RunJournal.Recover(journal, c =>
+                {
+                    var state = safe(c);
+                    states.Add((c, state));
+                    return state;
+                }, existing, stamp, out var findings, c => LeftForUndo(store, c, stamp));
                 if (record is not null)
                 {
                     store.WriteRunRecord(record.Id, record.ToJson());
                 }
 
+                // After the run's record and before the journal goes: a failure here keeps the journal, and the next pass reads again and settles what is still Written (settling is idempotent).
+                var vendor = SettleVendorRecords(store, states, stamp);
                 store.DeleteJournal(stored.RunId);
-                recovered.Add(new RecoveredRun(stored.RunId, journal.Header.Operation, record, findings, journal.Torn));
+                recovered.Add(new RecoveredRun(stored.RunId, journal.Header.Operation, record, findings, journal.Torn, vendor));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
             {
@@ -104,6 +137,46 @@ public static class RunRecovery
 
         return new RecoveryReport(recovered, running, problems);
     }
+
+    /// <summary>
+    /// 1.0 F0 (F0-05; P7 D5): the NVIDIA or AMD writer's own record of each GPU change the fresh reading found never made (<see cref="ChangeState.NotMade"/>), settled from Written to NotWritten
+    /// by <see cref="RecoverySettlement"/>. Only that change: one in place or that couldn't be read stays in the run's record for undo, and its writer record is not touched. Nothing is written to
+    /// a driver; only the record file, and only when it changes.
+    /// </summary>
+    private static IReadOnlyList<VendorSettlement> SettleVendorRecords(SetupStore store, IEnumerable<(RecordedChange Change, ChangeState State)> states, string stamp)
+    {
+        var results = new List<VendorSettlement>();
+        foreach (var (change, _) in states.Where(s => s.State == ChangeState.NotMade && s.Change.Kind == ChangeKind.GpuFeature).DistinctBy(s => s.Change.Path, StringComparer.Ordinal))
+        {
+            var id = change.Path ?? string.Empty;
+            var json = !GpuChangeId.IsValid(id) ? null : RecoverySettlement.IsNvidia(id) ? store.ReadNvidiaChange(id) : store.ReadGpuChange(id);
+            var settlement = RecoverySettlement.Settle(change, json, stamp);
+            if (settlement is { Outcome: VendorSettlementOutcome.Settled, Json: { } settled })
+            {
+                if (RecoverySettlement.IsNvidia(id))
+                {
+                    store.WriteNvidiaChange(id, settled);
+                }
+                else
+                {
+                    store.WriteGpuChange(id, settled);
+                }
+            }
+
+            results.Add(settlement with { Json = null });
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    /// 1.0 F3 (F3-05): whether a never-made GPU change is one the writer's record leaves for undo (<see cref="VendorSettlementOutcome.LeftForUndo"/>: an AMD Anti-Lag or frame-rate-target record still
+    /// Written, for the same setting as the journal entry). The same pure decision <see cref="SettleVendorRecords"/> makes; here it keeps the change in the interrupted run's record, marked, so the
+    /// window's Undo reaches the writer's own undo. Only the record is read; nothing is written and no driver is touched.
+    /// </summary>
+    private static bool LeftForUndo(SetupStore store, RecordedChange change, string stamp) =>
+        change.Kind == ChangeKind.GpuFeature && change.Path is { } id && GpuChangeId.IsValid(id) && !RecoverySettlement.IsNvidia(id)
+        && RecoverySettlement.Settle(change, store.ReadGpuChange(id), stamp).Outcome == VendorSettlementOutcome.LeftForUndo;
 
     /// <summary>
     /// A check that never throws: a reading that fails in an unexpected way counts as "can't tell", so the change is kept for undo, which reads again.

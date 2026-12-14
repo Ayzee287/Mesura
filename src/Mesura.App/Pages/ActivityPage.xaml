@@ -63,6 +63,11 @@
                                 </Grid>
                                 <StackPanel Margin="48,12,0,2" Visibility="{Binding Expanded, Converter={StaticResource BoolToVisibility}}">
                                     <ItemsControl ItemsSource="{Binding Lines}" ItemTemplate="{StaticResource StepLineTemplate}" Focusable="False" />
+                                    <Button Content="{l:T Activity.CheckNow}" Style="{StaticResource Ghost}" Command="{Binding CheckNow}" HorizontalAlignment="Left" Margin="0,8,0,0"
+                                            AutomationProperties.Name="{l:T Activity.CheckNow}" ToolTip="{l:T Activity.CheckNowHint}"
+                                            Visibility="{Binding CanCheckNow, Converter={StaticResource BoolToVisibility}}" />
+                                    <ItemsControl ItemsSource="{Binding DriftLines}" ItemTemplate="{StaticResource StepLineTemplate}" Focusable="False" Margin="0,6,0,0"
+                                                  Visibility="{Binding HasDrift, Converter={StaticResource BoolToVisibility}}" />
                                     <Expander Style="{StaticResource Disclosure}" Header="{l:T Details.Technical}" Margin="0,8,0,0">
                                         <TextBox Text="{Binding Technical, Mode=OneWay}" Style="{StaticResource LogBox}" MaxHeight="260" />
                                     </Expander>

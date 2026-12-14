@@ -144,6 +144,16 @@ public interface IPageState
 public static class RunActions
 {
     /// <summary>The conflicting groups among these operations, in the user's language, or empty.</summary>
+    /// <summary>
+    /// 1.0 F2 (F2-01, OD-1 = B): the line the confirmation adds when a change replaces an NVIDIA value set outside Mesura, naming those entries; <c>null</c> when none does. In the same dialog,
+    /// never a second one.
+    /// </summary>
+    public static string? OutsideValueNote(IEnumerable<SettingRow> rows)
+    {
+        var names = rows.Where(r => r.ReplacedOutside.Count > 0).Select(r => r.Name).ToList();
+        return names.Count == 0 ? null : Loc.Format("Optimize.ConfirmReplacesOutside", Names(names));
+    }
+
     public static IReadOnlyList<string> Conflicts(Services services, IReadOnlyList<WindowsOperation> ops) =>
         ConflictLines(WindowsConfigurator.ConflictGroups(ops, services.Reader));
 
@@ -164,6 +174,14 @@ public static class RunActions
         var journal = new RunJournalFile(services.Store, id, "windows-apply", started);
         var outcomes = await Task.Run(() =>
         {
+            // 1.0 F0 (F0-03): the machine-wide write lock for the whole transaction (restore point, journal, writes), shared with the command line. When another Mesura change holds it,
+            // nothing is done and the run isn't recorded.
+            using var lease = SystemWriteLock.Shared.TryAcquire("windows apply");
+            if (!lease.Acquired)
+            {
+                return WindowsConfigurator.Busy(ops, lease);
+            }
+
             if (wantsPoint && services.RestorePoints.TryCreate(Loc.Format("Restore.Description", ops.Count)) is { Made: false } point)
             {
                 services.RestoreNote = Loc.Format("Restore.NotMade", Loc.Get($"Restore.Failure.{point.Failure}"));
@@ -174,7 +192,8 @@ public static class RunActions
             return services.Windows.Apply(ops, CancellationToken.None, journal);
         });
         var run = SetupRun.Create(id, "windows-apply", null, SetupRun.Stamp(started), SetupRun.Stamp(DateTimeOffset.UtcNow), [], [], outcomes);
-        var recorded = outcomes.Any(o => o.Changes.Count > 0 || !o.Ok);
+        var busy = outcomes.Count > 0 && outcomes.All(o => WriteLease.IsBusy(o.Detail));
+        var recorded = !busy && outcomes.Any(o => o.Changes.Count > 0 || !o.Ok);
         var error = recorded ? Dialogs.TryRecord(services, run) : null;
         if (!recorded)
         {
@@ -214,6 +233,13 @@ public static class RunActions
         var journal = new RunJournalFile(services.Store, id, operation, started);
         var (windows, restored) = await Task.Run(() =>
         {
+            // 1.0 F0 (F0-03): the undo is one transaction under the machine-wide write lock; when another Mesura change holds it, nothing is put back and the undo can be run again.
+            using var lease = SystemWriteLock.Shared.TryAcquire("undo");
+            if (!lease.Acquired)
+            {
+                throw new WriteBusyException(WriteLease.BusyDetail(lease));
+            }
+
             services.Reader.Refresh(); // compare against the system as it is now
             var w = steps.Count > 0 ? services.Windows.Revert(steps, journal) : [];
             var r = config.Select(c => ConfigCatalog.ById(c.PortId) is { } port
@@ -247,9 +273,17 @@ public static class RunActions
         SetupRun? undo;
         string? error;
         IReadOnlyList<string> changedSince;
+        var amdBefore = AmdRecords(services, run);
         try
         {
             (undo, error, changedSince) = await UndoAsync(services, run);
+        }
+        catch (WriteBusyException e)
+        {
+            // 1.0 F0 (F0-03): another Mesura change holds the write lock; nothing was put back, and Undo can simply be pressed again.
+            services.Log($"Undo of {run.Id} not started: {e.Message}");
+            banner.Show(Tone.Warn, Loc.Get("Common.WriteBusy"), technical: e.Message);
+            return null;
         }
         catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -270,16 +304,125 @@ public static class RunActions
         var leftAsIs = undo.WindowsSteps.Count(s => s.Status == WindowsOpStatus.RevertSkipped);
         var problems = undo.WindowsSteps.Count(s => !s.Ok) + leftAsIs
             + undo.Config.Count(c => c.Status is ConfigImportStatus.Failed or ConfigImportStatus.SkippedAppRunning or ConfigImportStatus.ChangedSince);
-        var lines = FollowUps(services, undo).Select(f => f.Text).ToList();
+        // 1.0 F3 (F3-05): an AMD undo the writer didn't confirm says which settings a new reading showed still different or couldn't confirm, from the writer's record, instead of the generic line.
+        var gpuLines = AmdUndoLines(services, run, undo, amdBefore);
+        var generic = gpuLines.Keys.Select(step => Loc.Format("FollowUp.StepFailed", StepName(services, step))).ToHashSet(StringComparer.Ordinal);
+        var lines = FollowUps(services, undo).Select(f => f.Text).Where(t => !generic.Contains(t)).Concat(gpuLines.Values.SelectMany(l => l)).ToList();
         if (leftAsIs > 0)
         {
             lines.Insert(0, Loc.Plural("Undo.LeftAsIs", leftAsIs));
+        }
+
+        // 1.0 F2 (F2-02, policy 11 §6): the window undoes NVIDIA's variable-refresh set as a whole; when only one half could go back, what is left is said.
+        foreach (var step in undo.WindowsSteps)
+        {
+            if (run.WindowsSteps.FirstOrDefault(s => s.OperationId == step.OperationId) is { } made && VrrSetUndo.HalfLeft(made.Changes, step.Changes) is { } halfLeft)
+            {
+                problems++;
+                lines.Insert(0, Loc.Get(halfLeft == VrrSetUndo.Vsync ? "Undo.VrrSetVsyncLeft" : "Undo.VrrSetLimitLeft"));
+            }
+        }
+
+        // 1.0 F3 (F3-04): a change that was waiting for a restart (AMD SmartAccess Memory) and was withdrawn is said as such, not as a setting someone else had changed.
+        // The engine says so in the step's detail only when the change still waited at the undo (not once a restart put it in effect).
+        if (undo.WindowsSteps.Any(s => s.Detail?.Contains(WindowsConfigurator.PendingRestartWithdrawn, StringComparison.Ordinal) == true))
+        {
+            lines.Add(Loc.Get("Undo.PendingRestartWithdrawn"));
         }
 
         banner.Show(problems == 0 ? Tone.Ok : Tone.Warn, problems == 0 ? Loc.Get("Undo.Done") : Loc.Get("Undo.Partial"),
             string.Join("\n", lines.Append(error ?? "").Where(t => t.Length > 0)),
             details: () => openActivity(undo.Id), technical: TechnicalLines(undo));
         return undo;
+    }
+
+    /// <summary>The AMD writer records a run's GPU changes name, as their files read now (before an undo), by id; NVIDIA changes and unreadable files are left out.</summary>
+    private static Dictionary<string, string?> AmdRecords(Services services, SetupRun run)
+    {
+        var records = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var id in run.WindowsSteps.SelectMany(s => s.Changes).Where(c => c.Kind == ChangeKind.GpuFeature).Select(c => c.Path))
+        {
+            if (id is not null && GpuChangeId.IsValid(id) && !Mesura.Core.GpuControl.RecoverySettlement.IsNvidia(id))
+            {
+                try
+                {
+                    records[id] = services.Store.ReadGpuChange(id);
+                }
+                catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException)
+                {
+                    records[id] = null;
+                }
+            }
+        }
+
+        return records;
+    }
+
+    /// <summary>
+    /// 1.0 F3 (F3-05): for each undo step that failed on an AMD change, the lines that say what the writer's new reading left unconfirmed (still different, or not read), named in the user's
+    /// language from the writer's record. A record this undo didn't rewrite (the writer stopped before its read-back) says only that the undo wasn't confirmed. Never a success.
+    /// </summary>
+    private static Dictionary<WindowsOpOutcome, List<string>> AmdUndoLines(Services services, SetupRun run, SetupRun undo, Dictionary<string, string?> before)
+    {
+        var result = new Dictionary<WindowsOpOutcome, List<string>>();
+        foreach (var step in undo.WindowsSteps.Where(s => s.Status == WindowsOpStatus.Failed && !WriteLease.IsBusy(s.Detail)))
+        {
+            var made = run.WindowsSteps.FirstOrDefault(s => s.OperationId == step.OperationId);
+            var ids = made?.Changes.Where(c => c.Kind == ChangeKind.GpuFeature && c.Path is not null && before.ContainsKey(c.Path)).Select(c => c.Path!).ToList() ?? [];
+            if (ids.Count == 0)
+            {
+                continue;
+            }
+
+            var name = StepName(services, step);
+            var lines = new List<string>();
+            foreach (var id in ids.Where(id => step.Changes.All(c => c.Path != id)))   // a change in the undo's own list went back
+            {
+                string? now;
+                try
+                {
+                    now = services.Store.ReadGpuChange(id);
+                }
+                catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException)
+                {
+                    now = null;
+                }
+
+                var record = now is not null && now != before[id] ? Mesura.Core.GpuControl.GpuChangeRecord.FromJson(now) : null;
+                var gaps = record is null ? [] : Mesura.Core.GpuControl.GpuUndoGaps.Of(record);
+                var differs = gaps.Where(g => g.Kind == Mesura.Core.GpuControl.GpuUndoGapKind.Differs).Select(g => Member(g.Member)).ToList();
+                var unread = gaps.Where(g => g.Kind == Mesura.Core.GpuControl.GpuUndoGapKind.Unread).Select(g => Member(g.Member)).ToList();
+                if (differs.Count > 0)
+                {
+                    lines.Add(Loc.Format("Undo.GpuLeft", name, Names(differs)));
+                }
+
+                if (unread.Count > 0)
+                {
+                    lines.Add(Loc.Format("Undo.GpuUnread", name, Names(unread)));
+                }
+
+                if (differs.Count == 0 && unread.Count == 0)
+                {
+                    lines.Add(Loc.Format("Undo.GpuNotConfirmed", name));
+                }
+            }
+
+            if (lines.Count > 0)
+            {
+                result[step] = lines;
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>A member of an AMD setting group in the user's language (<see cref="Mesura.Core.GpuControl.GpuUndoGaps"/>' names); an unknown name is shown as it is.</summary>
+    private static string Member(string member)
+    {
+        var key = $"Gpu.Member.{member}";
+        var text = Loc.Get(key);
+        return text == key ? member : text;
     }
 
     /// <summary>
@@ -311,7 +454,8 @@ public static class RunActions
 
     /// <summary>The name of a Windows step in the user's language (the record keeps the English name).</summary>
     public static string StepName(Services services, WindowsOpOutcome step) =>
-        services.WindowsCatalog.Catalog?.ById(step.OperationId) is { } op ? Loc.Name(op) : step.Name;
+        // 1.0 F0: a held-back graphics operation (switch off now) is named in the user's language too, from the built-in catalog's declaration, not by the run's English record.
+        (services.WindowsCatalog.Catalog?.ById(step.OperationId) ?? WindowsCatalog.WithheldById(step.OperationId)) is { } op ? Loc.Name(op) : step.Name;
 
     public static string AppName(Services services, string id) =>
         services.Apps.Catalog?.ById(id)?.Name ?? VcRuntimes.ById(id)?.Package.Name ?? id;
@@ -330,11 +474,20 @@ public static class RunActions
         return step switch
         {
             { Kind: StepKind.NvidiaDriver, State: StepState.Done, Value: { Length: > 0 } version } => $"{SetupStepName(step.Kind)} · {state} · {version}",
+            // 2026-12-12: a backup that wasn't kept, or wasn't put back, where only administrators can change it says why in the user's language.
+            { Kind: StepKind.NvidiaBackup or StepKind.NvidiaRestore, State: StepState.Failed, Value: { } code } when NvidiaBackupCodes.Contains(code) =>
+                $"{SetupStepName(step.Kind)} · {state} · {Loc.Get($"Activity.NvidiaBackup.{code}")}",
             { Kind: StepKind.NvidiaProfile, Value: { } id } when Mesura.Core.Nvidia.NvidiaProfiles.ById(id) is { } profile =>
                 $"{SetupStepName(step.Kind)} · {state} · {profile.Name}" + (step.Adjustments is { Count: > 0 } ? " · " + Loc.Get("Activity.ProfileFitted") : ""),
             _ => $"{SetupStepName(step.Kind)} · {state}",
         };
     }
+
+    private static readonly string[] NvidiaBackupCodes =
+    [
+        Mesura.Setup.Windows.Workflow.SetupWorkflowRunner.BackupNotProtected, Mesura.Setup.Windows.Workflow.SetupWorkflowRunner.RestoreNotVerified,
+        Mesura.Setup.Windows.Workflow.SetupWorkflowRunner.RestoreLegacy, Mesura.Setup.Windows.Workflow.SetupWorkflowRunner.RestoreNotElevated,
+    ];
 
     /// <summary>The settings of an NVIDIA profile import that were changed to fit this PC, one line each.</summary>
     public static IEnumerable<string> AdjustmentLines(SetupStepOutcome step) =>
@@ -354,6 +507,12 @@ public static class RunActions
     public static IReadOnlyList<(string Tone, string Text)> FollowUps(Services services, SetupRun run)
     {
         var items = new List<(string, string)>();
+        if (run.WindowsSteps.Any(s => WriteLease.IsBusy(s.Detail)))
+        {
+            // 1.0 F0 (F0-03): refused because another Mesura change (the command line, or another window) held the write lock; nothing was changed.
+            items.Add((Tone.Warn, Loc.Get("Common.WriteBusy")));
+        }
+
         var updating = run.Operation == "apps-update";
         var removing = run.Operation == "apps-uninstall";
         foreach (var app in run.Apps)

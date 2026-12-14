@@ -136,7 +136,32 @@ public sealed class Loc : INotifyPropertyChanged
 
     public static string Description(WindowsOperation op) => Instance._catalog.Op(op.Id)?.Description ?? op.Description;
 
-    public static string Limitations(WindowsOperation op) => Instance._catalog.Op(op.Id)?.Limitations ?? op.Limitations;
+    /// <summary>
+    /// The entry's limitations, followed for a graphics operation by how far it is validated (1.0 F0, F0-04): the status is never in the catalog text, it comes from
+    /// <see cref="Mesura.Core.GpuControl.GraphicsValidation"/>, so raising one changes every page at once.
+    /// </summary>
+    /// <summary>The catalog's limitations alone, without the validation line (the Graphics page shows the validation on its own line, 1.0 F7-01).</summary>
+    public static string PlainLimitations(WindowsOperation op) => Instance._catalog.Op(op.Id)?.Limitations ?? op.Limitations;
+
+    public static string Limitations(WindowsOperation op)
+    {
+        var text = PlainLimitations(op);
+        return Mesura.Core.GpuControl.GraphicsValidation.For(op.Id) is { } entry
+            ? string.Join(" ", new[] { text, Format("Graphics.Validation.Line", Validation(entry)) }.Where(s => s.Length > 0))
+            : text;
+    }
+
+    /// <summary>One validation entry in the user's language: the status, and what must pass before it is offered (or offered again).</summary>
+    public static string Validation(Mesura.Core.GpuControl.GraphicsValidationEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        var status = Get($"Graphics.Validation.{entry.Status}");
+        return entry.Withdrawn is not null ? Format($"Graphics.Validation.Withdrawn.{entry.OperationId}", status)   // owner decision Q-1: a write withdrawn, its reading and undo kept
+            : entry.ReleasedUnvalidated ? Format("Graphics.Validation.ReleasedUnvalidated", status, entry.Procedure) // 1.0 F3 (F3-03)
+            : entry.Status != Mesura.Core.GpuControl.ValidationStatus.HardwareValidated ? Format("Graphics.Validation.HeldBack", status, entry.Procedure)
+            : entry.RevalidationPending ? Format("Graphics.Validation.Revalidate", entry.Procedure)
+            : status;
+    }
 
     public static IReadOnlyList<string> Steps(WindowsOperation op) =>
         Instance._catalog.Op(op.Id)?.Steps is { Count: > 0 } steps && steps.Count == (op.Manual?.Steps.Count ?? 0) ? steps : op.Manual?.Steps ?? [];

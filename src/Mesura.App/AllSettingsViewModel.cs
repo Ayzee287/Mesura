@@ -488,6 +488,11 @@ public sealed class AllSettingsViewModel : Observable, IPageState, IPageBack
             notes.Add(Loc.Plural(Loc.AdminKey("Optimize.ConfirmAdmin"), admin));
         }
 
+        if (RunActions.OutsideValueNote(rows) is { } outside)
+        {
+            notes.Add(outside); // 1.0 F2 (F2-01, OD-1)
+        }
+
         if (!ConfirmDialog.Ask(Loc.Plural("Optimize.ConfirmTitle", rows.Count), Loc.Get("Optimize.ConfirmMessage"),
                 [.. rows.Select(r => r.Name)], string.Join(" ", notes), Loc.Get("Optimize.Apply")))
         {

@@ -279,6 +279,24 @@
 
                 <!-- The plan: one card per step -->
                 <TextBlock Text="{l:T Setup.PlanTitle}" Style="{StaticResource SectionTitle}" Margin="0,28,0,12" />
+                <!-- 1.0 F1 (F1-02): above the sections, so it is seen without opening one -->
+                <Border Style="{StaticResource Inset}" Margin="0,0,0,12" Visibility="{Binding HasDrift, Converter={StaticResource BoolToVisibility}}">
+                    <!-- Mesura's own changes that no longer stand as it set them; read only, offering Undo in Activity or a new plan -->
+                    <Expander Style="{StaticResource Disclosure}" Header="{Binding DriftHeader}" AutomationProperties.Name="{Binding DriftHeader}">
+                        <StackPanel Margin="0,4,0,0">
+                            <ItemsControl ItemsSource="{Binding DriftLines}" Focusable="False">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding}" Style="{StaticResource Caption}" Foreground="{StaticResource Text}" TextWrapping="Wrap" Margin="0,4" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock Text="{l:T Plan.Drift.Note}" Style="{StaticResource Tertiary}" TextWrapping="Wrap" Margin="0,6,0,6" />
+                            <Button Content="{l:T Plan.Drift.OpenActivity}" Style="{StaticResource Ghost}" Command="{Binding OpenActivityForDrift}" HorizontalAlignment="Left"
+                                    AutomationProperties.Name="{l:T Plan.Drift.OpenActivity}" />
+                        </StackPanel>
+                    </Expander>
+                </Border>
 
                 <!-- Windows settings -->
                 <l:GlowBorder Style="{StaticResource PlanGlow}" DataContext="{Binding Windows}">

@@ -205,7 +205,23 @@ public sealed partial class SystemStateReader : ISystemReader
 
     public IReadOnlyList<AdapterReading>? ReadAdapters() => NetworkAdapterReader.Read();
 
-    public GpuFeatureReading? ReadGpuFeature(string vendor, string feature) => GpuFeatureReader.Read(vendor, feature, _tools);
+    /// <summary>One GPU setting, read now (a pass of its own: the engine's checks just before and after a write come here, never from an earlier pass).</summary>
+    public GpuFeatureReading? ReadGpuFeature(string vendor, string feature) => new GraphicsReadPass(GraphicsReadSources.For(_tools)).ReadGpuFeature(vendor, feature);
+
+    /// <summary>
+    /// 1.0 P6: the facts of the variable-refresh set's conditions, read now: roles and displays from Windows (no vendor library), variable refresh from the drivers, directly in the command line
+    /// and through it from the window. 1.0 F0 (F0-02): no longer kept for a few seconds; an evaluation that asks several times reads them once through its pass (<see cref="ForEvaluationPass()"/>).
+    /// </summary>
+    public Mesura.Core.GpuControl.DisplaySyncFacts ReadDisplaySync() => new GraphicsReadPass(GraphicsReadSources.For(_tools)).DisplaySync;
+
+    /// <summary>
+    /// 1.0 F0 (F0-02): a reader for one evaluation pass. Its graphics readings (each driver's report, the GPU roles, the displays and their variable refresh) are read once, when first asked,
+    /// and kept for the pass only; everything else is read as this reader reads it. In the window a whole Maximum evaluation then starts the command line at most once per driver report.
+    /// </summary>
+    public ISystemReader ForEvaluationPass() => new EvaluationPassReader(this, new GraphicsReadPass(GraphicsReadSources.For(_tools)));
+
+    /// <summary>Tests: a pass over sources of their own (counted), with this reader's other readings.</summary>
+    internal ISystemReader ForEvaluationPass(GraphicsReadSources sources) => new EvaluationPassReader(this, new GraphicsReadPass(sources));
 
     public string? ReadEffect(string kind) => kind.ToLowerInvariant() switch
     {

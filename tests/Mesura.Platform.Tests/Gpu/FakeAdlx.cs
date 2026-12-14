@@ -43,6 +43,9 @@ internal sealed class FakeGpu
 
     public string DeviceId { get; init; } = "7550";
 
+    /// <summary>The PnP string; by default built from the vendor and device ids with revision C0, as the driver gives it (1.0 P1: a second source of the identity).</summary>
+    public string? Pnp { get; init; }
+
     public AdlxResult AtResult { get; init; } = AdlxResult.Ok;
 
     public AdlxResult NameResult { get; init; } = AdlxResult.Ok;
@@ -60,6 +63,29 @@ internal sealed class FakeGpu
     public int TessellationMode { get; init; }
 
     public int TessellationLevel { get; init; } = 64;
+
+    // ---- 1.0 P4: the frame rate target control (IADLX3DFrameRateTargetControl) ----
+
+    /// <summary>GetFPS: the frame-rate target now.</summary>
+    public int FrtcFps { get; set; } = 120;
+
+    public int FrtcMin { get; init; } = 30;
+
+    public int FrtcMax { get; init; } = 300;
+
+    public int FrtcStep { get; init; } = 1;
+
+    /// <summary>What SetFPS answers; anything but OK leaves the value as it is.</summary>
+    public AdlxResult FrtcFpsWriteResult { get; init; } = AdlxResult.Ok;
+
+    /// <summary>The driver turns Anti-Lag off when the frame-rate target goes on (the two exclude each other on this driver, R14).</summary>
+    public bool FrtcTurnsAntiLagOff { get; init; }
+
+    /// <summary>1.0 F3 (F3-01): 3D features the driver turns off by itself when Anti-Lag goes on (for instance "frtc", "enhancedsync"); whether a real driver does is unknown (R14).</summary>
+    public IReadOnlyList<string> AntiLagTurnsOff { get; init; } = [];
+
+    /// <summary>1.0 F3 (F3-01): a frame-rate target the driver sets by itself when Anti-Lag goes on (a model of a driver that also moves the value).</summary>
+    public int? AntiLagSetsFrtcFps { get; init; }
 }
 
 /// <summary>
@@ -100,6 +126,9 @@ internal static unsafe class FakeAdlx
 
     /// <summary>Whether turning Anti-Lag off makes the driver put Chill back as it was (AMD's documentation says it restores the earlier configuration; this lets a test try both).</summary>
     public static bool DriverRestoresChill { get; set; }
+
+    /// <summary>Which GPU (index) the displays are driven by (1.0 P4: FreeSync is written only for a display on the GPU games run on).</summary>
+    public static int DisplayGpuIndex { get; set; }
 
     private static bool? s_chillBeforeAntiLag;
 
@@ -166,6 +195,7 @@ internal static unsafe class FakeAdlx
         Displays = [new FakeDisplay()];
         Writes.Clear();
         DriverRestoresChill = false;
+        DisplayGpuIndex = 0;
         s_chillBeforeAntiLag = null;
         BeforeWrite = null;
         DisplayServicesResult = AdlxResult.Ok;
@@ -480,7 +510,7 @@ internal static unsafe class FakeAdlx
     private static int GpuDeviceId(nint self, byte** result) => GpuText(self, result, "DeviceId", g => g.DeviceId);
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-    private static int GpuPnp(nint self, byte** result) => GpuText(self, result, "PNPString", _ => "PCI\\VEN_1002&DEV_7550");
+    private static int GpuPnp(nint self, byte** result) => GpuText(self, result, "PNPString", g => g.Pnp ?? $"PCI\\VEN_{g.VendorId}&DEV_{g.DeviceId}&SUBSYS_00000000&REV_C0\\4&1a2b3c4d&0&0008");
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
     private static int GpuVramType(nint self, byte** result) => GpuText(self, result, "VRAMType", _ => "GDDR6");
@@ -596,7 +626,31 @@ internal static unsafe class FakeAdlx
             return (int)AdlxResult.Ok;
         }
 
-        return o.Feature is "antilag" or "sam" or "freesync" ? DoSet(o, (byte)argument != 0) : Unexpected("setter in slot 5 of " + o.Feature);
+        if (o.Feature == "frtc" && o.Display < 0)
+        {
+            // GetFPSRange (ADLX_IntRange: minValue, maxValue, step).
+            var g = Gpus[o.Gpu];
+            ((int*)argument)[0] = g.FrtcMin;
+            ((int*)argument)[1] = g.FrtcMax;
+            ((int*)argument)[2] = g.FrtcStep;
+            return (int)AdlxResult.Ok;
+        }
+
+        return o.Feature is "antilag" or "sam" or "freesync" or "enhancedsync" ? DoSet(o, (byte)argument != 0) : Unexpected("setter in slot 5 of " + o.Feature);
+    }
+
+    /// <summary>Slot 6 of a toggle: the frame rate target's GetFPS.</summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static int ToggleSlot6(nint self, nint argument)
+    {
+        var o = Touch(self, "slot 6");
+        if (o.Feature != "frtc" || o.Display >= 0)
+        {
+            return Unexpected("slot 6 of " + o.Feature);
+        }
+
+        *(int*)argument = Gpus[o.Gpu].FrtcFps;
+        return (int)AdlxResult.Ok;
     }
 
     /// <summary>Slot 7 of a toggle: Radeon Super Resolution's GetSharpness, or Boost's SetEnabled.</summary>
@@ -610,7 +664,7 @@ internal static unsafe class FakeAdlx
             return (int)AdlxResult.Ok;
         }
 
-        return o.Feature == "boost" ? DoSet(o, (byte)argument != 0) : Unexpected("slot 7 of " + o.Feature);
+        return o.Feature is "boost" or "frtc" ? DoSet(o, (byte)argument != 0) : Unexpected("slot 7 of " + o.Feature);
     }
 
     /// <summary>Slot 8 of a toggle: Chill's SetEnabled.</summary>
@@ -618,6 +672,24 @@ internal static unsafe class FakeAdlx
     private static int ToggleSlot8(nint self, nint argument)
     {
         var o = Touch(self, "slot 8");
+        if (o.Feature == "frtc" && o.Display < 0)
+        {
+            // SetFPS(adlx_int).
+            BeforeWrite?.Invoke();
+            lock (Gate)
+            {
+                var g = Gpus[o.Gpu];
+                Writes.Add($"frtc.fps={(int)argument}");
+                if (g.FrtcFpsWriteResult != AdlxResult.Ok)
+                {
+                    return (int)g.FrtcFpsWriteResult;
+                }
+
+                g.FrtcFps = (int)argument;
+                return (int)AdlxResult.Ok;
+            }
+        }
+
         return o.Feature == "chill" ? DoSet(o, (byte)argument != 0) : Unexpected("slot 8 of " + o.Feature);
     }
 
@@ -637,6 +709,11 @@ internal static unsafe class FakeAdlx
             if (f.WriteTakes)
             {
                 features[o.Feature] = f with { Enabled = on };
+                if (o.Feature == "frtc" && on && o.Display < 0 && Gpus[o.Gpu].FrtcTurnsAntiLagOff)
+                {
+                    features["antilag"] = features["antilag"] with { Enabled = false };
+                }
+
                 if (o.Feature == "antilag" && o.Display < 0)
                 {
                     // AMD: Anti-Lag and Chill exclude each other; the driver turns Chill off when Anti-Lag goes on.
@@ -645,6 +722,15 @@ internal static unsafe class FakeAdlx
                     {
                         s_chillBeforeAntiLag = chill.Enabled;
                         features["chill"] = chill with { Enabled = false };
+                        foreach (var other in Gpus[o.Gpu].AntiLagTurnsOff)
+                        {
+                            features[other] = features[other] with { Enabled = false };
+                        }
+
+                        if (Gpus[o.Gpu].AntiLagSetsFrtcFps is { } fps)
+                        {
+                            Gpus[o.Gpu].FrtcFps = fps;
+                        }
                     }
                     else if (DriverRestoresChill && s_chillBeforeAntiLag is { } was)
                     {
@@ -849,7 +935,7 @@ internal static unsafe class FakeAdlx
     private static int DisplayScan(nint self, int* result) { Touch(self, "ScanType"); *result = 0; return 0; }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-    private static int DisplayGpu(nint self, nint* result) { Touch(self, "GetGPU"); *result = New(KGpu, 0); return 0; }
+    private static int DisplayGpu(nint self, nint* result) { Touch(self, "GetGPU"); *result = New(KGpu, DisplayGpuIndex); return 0; }
 
     // ---- tuning services -----------------------------------------------------------------------------------------------------------------------------------------------
 
@@ -987,7 +1073,8 @@ internal static unsafe class FakeAdlx
             (9, (nint)(delegate* unmanaged[Stdcall]<nint, nint, nint*, int>)&GetFrameRate), (13, (nint)(delegate* unmanaged[Stdcall]<nint, nint, nint*, int>)&GetTessellation),
             (14, (nint)(delegate* unmanaged[Stdcall]<nint, nint*, int>)&GetRsr)));
         Vtables[KToggle] = Native(Make(9, (3, (nint)(delegate* unmanaged[Stdcall]<nint, byte*, int>)&ToggleSupported), (4, (nint)(delegate* unmanaged[Stdcall]<nint, byte*, int>)&ToggleEnabled),
-            (5, (nint)(delegate* unmanaged[Stdcall]<nint, nint, int>)&ToggleSlot5), (7, (nint)(delegate* unmanaged[Stdcall]<nint, nint, int>)&ToggleSlot7),
+            (5, (nint)(delegate* unmanaged[Stdcall]<nint, nint, int>)&ToggleSlot5), (6, (nint)(delegate* unmanaged[Stdcall]<nint, nint, int>)&ToggleSlot6),
+            (7, (nint)(delegate* unmanaged[Stdcall]<nint, nint, int>)&ToggleSlot7),
             (8, (nint)(delegate* unmanaged[Stdcall]<nint, nint, int>)&ToggleSlot8)));
         Vtables[KValue] = Native(Make(6, (3, (nint)(delegate* unmanaged[Stdcall]<nint, byte*, int>)&ValueSupported), (4, (nint)(delegate* unmanaged[Stdcall]<nint, int*, int>)&ValueGet),
             (5, (nint)(delegate* unmanaged[Stdcall]<nint, int*, int>)&ValueGet2)));

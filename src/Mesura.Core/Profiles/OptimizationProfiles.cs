@@ -14,6 +14,8 @@ public sealed class OptimizationProfiles
 
     private static readonly Lazy<OptimizationProfiles> BuiltIn = new(() => Parse(ReadResource()));
 
+    private static readonly Lazy<OptimizationProfiles> BuiltInFull = new(() => Parse(ReadResource(), includeHeldBack: true));
+
     private OptimizationProfiles(IReadOnlyList<ProfileGroup> groups, IReadOnlyList<OptimizationProfile> profiles, IReadOnlyList<HardwareRestriction> restrictions)
     {
         Groups = groups;
@@ -28,6 +30,12 @@ public sealed class OptimizationProfiles
     public IReadOnlyList<HardwareRestriction> RestrictionsFor(string operationId) => [.. Restrictions.Where(r => r.Covers(operationId))];
 
     public static OptimizationProfiles Default => BuiltIn.Value;
+
+    /// <summary>
+    /// The built-in profiles with the entries of held-back operations kept (1.0 P6: the Graphics entries of Reference and Maximum until their hardware validation), for the tests of the held-back
+    /// work and the validation runs. <see cref="Default"/> leaves them out, so the product's levels never name an operation it doesn't offer.
+    /// </summary>
+    public static OptimizationProfiles Full => BuiltInFull.Value;
 
     /// <summary>Every group in the order the app lists them.</summary>
     public IReadOnlyList<ProfileGroup> Groups { get; }
@@ -53,7 +61,10 @@ public sealed class OptimizationProfiles
     }
 
     /// <exception cref="FormatException">The file is not a profile file this build can read, or is inconsistent.</exception>
-    public static OptimizationProfiles Parse(string json)
+    public static OptimizationProfiles Parse(string json) => Parse(json, includeHeldBack: false);
+
+    /// <param name="includeHeldBack">Keep entries whose operation the build holds back (<see cref="Windows.WindowsCatalog.IsHeldBack"/>); otherwise they are left out, as the operation is.</param>
+    public static OptimizationProfiles Parse(string json, bool includeHeldBack)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(json);
         JsonDocument document;
@@ -132,6 +143,11 @@ public sealed class OptimizationProfiles
                 foreach (var e in Array(p, "entries"))
                 {
                     var entry = Entry(id, e, groups, why);
+                    if (!includeHeldBack && Windows.WindowsCatalog.IsHeldBack(entry.OperationId))
+                    {
+                        continue;
+                    }
+
                     entries.Add(entry with { Restrictions = [.. restrictions.Where(x => x.Covers(entry.OperationId))] });
                 }
 

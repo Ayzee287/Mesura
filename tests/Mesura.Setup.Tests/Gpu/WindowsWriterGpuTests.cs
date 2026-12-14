@@ -22,6 +22,9 @@ public sealed class WindowsWriterGpuTests : IDisposable
 
     private SetupStore Store => new(_dir, legacyRoot: null);
 
+    /// <summary>The id the engine made and journaled before handing the write over (1.0 P2).</summary>
+    private const string Id = "20261127T0130001234567Z-gpu-antilag";
+
     private WindowsWriter Writer() => new(new UserContext("S-1-5-21-1-1-1-1001", "PC-owner", ""))
     {
         GpuChanger = () => new AmdGpuChanger(Store, static () => FakeAdlx.EntryPoints(), static () => new DateTimeOffset(2026, 11, 4, 12, 0, 0, TimeSpan.Zero)),
@@ -47,7 +50,7 @@ public sealed class WindowsWriterGpuTests : IDisposable
     {
         FakeAdlx.Reset(Radeon());
 
-        var result = Writer().SetGpuFeature("amd", "antilag", 0, enabled: true);
+        var result = Writer().SetGpuFeature("amd", "antilag", 0, enabled: true, Id);
 
         Assert.EndsWith("-gpu-antilag", result.ChangeId, StringComparison.Ordinal);
         Assert.Equal(GpuChangeStatus.Applied, GpuChangeRecord.FromJson(Store.ReadGpuChange(result.ChangeId)!)!.Status);
@@ -65,7 +68,7 @@ public sealed class WindowsWriterGpuTests : IDisposable
     {
         FakeAdlx.Reset(Radeon(antiLag: new FakeFeature(Enabled: false, WriteTakes: false)));
 
-        var error = Assert.Throws<InvalidOperationException>(() => Writer().SetGpuFeature("amd", "antilag", 0, enabled: true));
+        var error = Assert.Throws<GpuWriteException>(() => Writer().SetGpuFeature("amd", "antilag", 0, enabled: true, Id));
 
         Assert.Contains("Not reported as applied", error.Message, StringComparison.Ordinal);
         AssertClean();
@@ -76,7 +79,7 @@ public sealed class WindowsWriterGpuTests : IDisposable
     {
         FakeAdlx.Reset(Radeon(antiLag: new FakeFeature(Enabled: false, WriteResult: AdlxResult.Fail)));
 
-        var error = Assert.Throws<InvalidOperationException>(() => Writer().SetGpuFeature("amd", "antilag", 0, enabled: true));
+        var error = Assert.Throws<GpuWriteException>(() => Writer().SetGpuFeature("amd", "antilag", 0, enabled: true, Id));
 
         Assert.Contains("refused", error.Message, StringComparison.Ordinal);
         AssertClean();
@@ -90,7 +93,7 @@ public sealed class WindowsWriterGpuTests : IDisposable
         gpu.Features["chill"] = new FakeFeature(Enabled: true);
         FakeAdlx.Reset(gpu);
 
-        var error = Assert.Throws<InvalidOperationException>(() => Writer().SetGpuFeature("amd", "antilag", 0, enabled: true));
+        var error = Assert.Throws<GpuWriteException>(() => Writer().SetGpuFeature("amd", "antilag", 0, enabled: true, Id));
 
         Assert.Contains("Anti-Lag Next", error.Message, StringComparison.Ordinal);
         Assert.Empty(FakeAdlx.Writes);
@@ -105,7 +108,7 @@ public sealed class WindowsWriterGpuTests : IDisposable
     {
         FakeAdlx.Reset(Radeon());
 
-        Assert.Throws<ArgumentException>(() => Writer().SetGpuFeature(vendor, feature, 0, enabled: true));
+        Assert.Throws<ArgumentException>(() => Writer().SetGpuFeature(vendor, feature, 0, enabled: true, Id));
 
         Assert.Empty(FakeAdlx.Writes);
     }
@@ -114,13 +117,84 @@ public sealed class WindowsWriterGpuTests : IDisposable
     public void An_undo_of_a_change_already_put_back_is_not_an_error()
     {
         FakeAdlx.Reset(Radeon());
-        var result = Writer().SetGpuFeature("amd", "antilag", 0, enabled: true);
+        var result = Writer().SetGpuFeature("amd", "antilag", 0, enabled: true, Id);
         Writer().UndoGpuChange(result.ChangeId);
 
         Writer().UndoGpuChange(result.ChangeId);   // the second time says "nothing to undo"
 
         Assert.Equal(["antilag=True", "antilag=False", "chill=True"], FakeAdlx.Writes);
         AssertClean();
+    }
+
+    // ---- 1.0 P2: the engine's id, and what a failure leaves ------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void The_writer_keeps_its_record_under_the_engines_id_before_the_driver_is_touched()
+    {
+        FakeAdlx.Reset(Radeon());
+
+        var result = Writer().SetGpuFeature("amd", "antilag", 0, enabled: true, Id);
+
+        Assert.Equal(Id, result.ChangeId);
+        Assert.Equal([Id], Store.ListGpuChanges());
+        var record = GpuChangeRecord.FromJson(Store.ReadGpuChange(Id)!)!;
+        Assert.Equal(GpuChangeStatus.Applied, record.Status);
+        Assert.False(record.Before.Enabled);
+    }
+
+    [Fact]
+    public void A_refusal_before_the_write_leaves_nothing_and_says_so()
+    {
+        var gpu = new FakeGpu { AntiLagLevel = 1 };   // Anti-Lag Next: refused in the preview, no record, no write
+        gpu.Features["antilag"] = new FakeFeature(Enabled: false);
+        FakeAdlx.Reset(gpu);
+
+        var error = Assert.Throws<GpuWriteException>(() => Writer().SetGpuFeature("amd", "antilag", 0, enabled: true, Id));
+
+        Assert.True(error.NothingLeft);
+        Assert.Empty(Store.ListGpuChanges());
+        Assert.Empty(FakeAdlx.Writes);
+    }
+
+    [Fact]
+    public void A_write_the_driver_did_not_keep_is_put_back_from_its_record_and_only_then_leaves_nothing()
+    {
+        FakeAdlx.Reset(Radeon(antiLag: new FakeFeature(Enabled: false, WriteTakes: false)));
+
+        var error = Assert.Throws<GpuWriteException>(() => Writer().SetGpuFeature("amd", "antilag", 0, enabled: true, Id));
+
+        Assert.True(error.NothingLeft);   // put back and read back by a new session
+        Assert.Contains("put back", error.Message, StringComparison.Ordinal);
+        Assert.Equal(GpuChangeStatus.Reverted, GpuChangeRecord.FromJson(Store.ReadGpuChange(Id)!)!.Status);
+    }
+
+    [Theory]
+    [InlineData("not-an-id")]
+    [InlineData("20261127T013000Z-gpu-antilag --gpu 1")]
+    public void An_id_that_is_not_a_gpu_change_id_is_refused_before_anything(string id)
+    {
+        FakeAdlx.Reset(Radeon());
+
+        Assert.Throws<ArgumentException>(() => Writer().SetGpuFeature("amd", "antilag", 0, enabled: true, id));
+
+        Assert.Empty(FakeAdlx.Writes);
+        Assert.Empty(Store.ListGpuChanges());
+    }
+
+    [Fact]
+    public void A_record_is_never_overwritten_an_id_already_recorded_is_refused_and_the_old_record_stays()
+    {
+        FakeAdlx.Reset(Radeon());
+        Writer().SetGpuFeature("amd", "antilag", 0, enabled: true, Id);
+        var before = Store.ReadGpuChange(Id);
+        FakeAdlx.Reset(Radeon());
+
+        var error = Assert.Throws<GpuWriteException>(() => Writer().SetGpuFeature("amd", "antilag", 0, enabled: true, Id));
+
+        Assert.True(error.NothingLeft);
+        Assert.Contains("already recorded", error.Message, StringComparison.Ordinal);
+        Assert.Equal(before, Store.ReadGpuChange(Id));
+        Assert.Empty(FakeAdlx.Writes);
     }
 
     [Fact]
