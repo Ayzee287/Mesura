@@ -66,7 +66,7 @@ public sealed class ReadmeFactsTests
         var russian = ru.RootElement.GetProperty("presets").GetProperty("maximum-performance").GetProperty("description").GetString()!;
 
         Assert.All(SentencesNaming("Anti-Lag", english), s => Assert.Contains("held back", s, StringComparison.Ordinal));
-        Assert.All(SentencesNaming("Anti-Lag", russian), s => Assert.Contains("придержан", s, StringComparison.Ordinal));
+        Assert.All(SentencesNaming("Anti-Lag", russian), s => Assert.Contains("в Mesura пока отключены", s, StringComparison.Ordinal));
     }
 
     /// <summary>The rollback was seen only in the failures tried in the Sandbox: no text promises it for every failure (D-101, work package 4).</summary>

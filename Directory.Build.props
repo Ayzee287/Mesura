@@ -9,7 +9,7 @@
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <!-- Supply chain (architecture §13): restore is pinned by committed lock files. -->
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
-    <Version>1.1.0-preview.1</Version>
+    <Version>1.1.0</Version>
     <Product>Mesura</Product>
   </PropertyGroup>
   <!-- 1.0.0 Stable (owner, 2026-12-14; OD-5): MESURA_EXPERIMENTAL is read only by a Debug build or a validation build made on purpose with

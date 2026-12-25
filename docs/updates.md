@@ -10,7 +10,7 @@ How Mesura finds, downloads, verifies and installs a newer version, why the upda
    app's language, the size, and three choices: **Install and restart**, **Remind me tomorrow**, **Skip this version** (a newer one is offered again).
 3. **Install and restart** downloads with a progress bar and checks the package. Then one confirmation ("Mesura closes, installs 0.3.1 and opens again"), and
    Mesura closes. A small updater runs the installer and starts Mesura again, which says "Updated to 0.3.1" once.
-4. **If anything fails** the running version stays as it is and Mesura says what happened in a sentence (technical details behind a disclosure, the installer's
+4. **If the check or the download fails,** nothing is installed. **If the installation fails,** Windows Installer is meant to put the previous version back; it did in the failures tried in Windows Sandbox, on no real PC yet. Mesura says what happened in a sentence (technical details behind a disclosure, the installer's
    own log in `%LOCALAPPDATA%\Mesura\updates\update-install.log`).
 
 Nothing is downloaded or installed without a click. Settings > Updates also has **Check now** and the channel (Stable, Preview).
@@ -144,7 +144,7 @@ Everything is prepared locally; publishing is yours to do and nothing here does 
 1. `powershell -File tools\publish.ps1 -Label rc2`, then `tools\build-installer.ps1` (the FAILTEST packages are for testing only and are **never** published).
 2. `powershell -File tools\make-release.ps1 -Channel preview -Url https://github.com/Ayzee287/Mesura/releases/download/preview/Mesura-0.3.0-rc2-x64.msi -NotesEn notes-en.md -NotesRu notes-ru.md`
    writes `update-preview.json`, `update-preview.json.sig` and `SHA256SUMS.txt`.
-3. On GitHub (the owner's step): a pre-release tagged `preview` with these assets and exactly these names: `Mesura-0.3.0-rc2-x64.msi`, the zip, `SHA256SUMS.txt`, `update-preview.json`, `update-preview.json.sig`.
+3. On GitHub (the owner's step): a pre-release tagged `preview` with these assets and exactly these names: `Mesura-0.3.0-rc2-x64.msi`, `SHA256SUMS.txt`, `update-preview.json`, `update-preview.json.sig`.
 4. Check what is published, the way the app would, without installing anything: `powershell -File tools\verify-published.ps1 -Channel preview -ExpectVersion 0.3.0-rc2`.
    It also checks both manifests as a pair (rules R1–R6 above). Before uploading, run `mesura-release check` on the files you are about to publish.
 5. The end-to-end update from the real source: `tools\e2e-update.ps1 -Old <the rc1 build folder> -New <the published build's folder> -RealSource` installs the previous build per user into a throwaway folder,
@@ -161,7 +161,7 @@ powershell -File tools\make-release.ps1 -Channel preview -Url <https url of the 
 ```
 
 `make-release.ps1` signs the manifest with the key above and writes `update-<channel>.json`, `.sig` and `SHA256SUMS.txt` beside the installers. To publish: create a GitHub
-release (stable: a normal release; preview: the `preview` pre-release), attach the installers, the zip, `SHA256SUMS.txt` and the two manifest files with exactly those names.
+release (stable: a normal release; preview: the `preview` pre-release), attach the installer, `SHA256SUMS.txt` and the two manifest files with exactly those names. Since 1.0.0 the zip is not attached, so `SHA256SUMS.txt` must not name it.
 
 **When a Stable release ships, re-sign `update-preview.json` to name it** (same version and package, channel `preview`, a higher sequence) and replace it on the
 `preview` pre-release, unless a newer preview is already there: copies from 0.4 to 1.0.0 on Preview read only that file (R1). Publishing it is the owner's step.
@@ -170,4 +170,3 @@ For 1.0.0 it was done on 2026-12-18 (D-116, P-40).
 ## Still needs doing outside the repository
 
 - A code-signing certificate (Authenticode) for `Mesura.exe` and the installers, if SmartScreen warnings matter.
-- A backup of `update-signing.pk8`.

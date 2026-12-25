@@ -10,7 +10,7 @@
       "Apps left for you to install end a run as \"Waiting on you\", and Mesura says before it starts when Spotify's installer can't work on this PC.",
       "The Preview channel offers finished releases too, and says which channel an offered version comes from.",
       "A message about a failed update stays until you act on it.",
-      "A setup keeps the values from before it, however often it is stopped and continued, and Undo says they are back only when Mesura has read them again.",
+      "If a setup is resumed and then interrupted again, its original values remain available for Undo. Undo says they are back only when Mesura has read them again.",
       "Mesura's own preferences are no longer replaced by its defaults when their file can't be read: a notice says so and what can be done."
     ],
     "ru": [
@@ -21,7 +21,7 @@
       "Запуск, после которого приложение осталось установить вручную, завершается как «Ждёт вас», а если установщик Spotify на этом ПК работать не может, Mesura говорит об этом до начала.",
       "Канал Preview предлагает и готовые выпуски и показывает, из какого канала предложенная версия.",
       "Сообщение о неудачном обновлении остаётся, пока вы на него не отреагируете.",
-      "Настройка ПК сохраняет значения, которые были до неё, сколько бы раз её ни останавливали и ни продолжали, а отмена сообщает об их возврате, только когда Mesura прочитала их заново.",
+      "Если настройку ПК продолжили, а затем она снова прервалась, исходные значения остаются доступными для отмены. Отмена сообщает об их возврате, только когда Mesura прочитала их заново.",
       "Собственные настройки Mesura больше не заменяются стандартными, если их файл не удалось прочитать: об этом говорит уведомление, и в нём сказано, что можно сделать."
     ]
   },
@@ -36,7 +36,7 @@
     "ru": [
       "Новая страница «Графика» собирает видеокарты, мониторы и переменную частоту обновления и показывает известные Mesura параметры графики с тем, можно ли применить каждый в этой версии.",
       "Тот же отчёт в командной строке: mesura gpu graphics, текстом или в JSON.",
-      "Параметры NVIDIA, AMD и два параметра экрана Windows, ещё не проверенные на реальном оборудовании, показаны как придержанные и не применяются; то, что изменила прежняя версия, по-прежнему можно отменить в «Журнале».",
+      "Параметры NVIDIA, AMD и два параметра экрана Windows, ещё не проверенные на реальном оборудовании, в Mesura пока отключены и не применяются; то, что изменила прежняя версия, по-прежнему можно отменить в «Журнале».",
       "Резервная копия профилей NVIDIA теперь хранится в защищённой папке и проверяется перед восстановлением; копия, сделанная прежней версией, автоматически не восстанавливается.",
       "Один установщик для английского и русского: язык установки выбирает Windows, а язык приложения можно сменить в «Настройках»."
     ]

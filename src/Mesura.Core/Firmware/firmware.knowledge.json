@@ -15,7 +15,7 @@
       },
       "what": {
         "en": "Memory kits are sold at a speed above the base speed a board starts them at. The kit stores that speed as a profile: XMP on Intel boards, EXPO on AMD (many boards accept either, and call it DOCP or A-XMP). Until the profile is switched on in the BIOS, the memory runs at its base speed, for example DDR5-4800.",
-        "ru": "Комплекты памяти продаются на скорости выше базовой, на которой их запускает плата. Комплект хранит эту скорость в виде профиля: XMP на платах Intel, EXPO на AMD (многие платы принимают оба и называют его DOCP или A-XMP). Пока профиль не включён в BIOS, память работает на базовой скорости, например DDR5-4800."
+        "ru": "Комплекты памяти продаются с заявленной скоростью выше базовой, на которой их запускает плата. Комплект хранит эту скорость в виде профиля: XMP на платах Intel, EXPO на AMD (многие платы принимают оба и называют его DOCP или A-XMP). Пока профиль не включён в BIOS, память работает на базовой скорости, например DDR5-4800."
       },
       "why": {
         "en": "A higher memory speed raises memory bandwidth and, on Ryzen, usually the speed of the fabric between cores and memory. How much a game gains depends on the game and the CPU, so Mesura promises no figure.",
@@ -166,15 +166,15 @@
       },
       "what": {
         "en": "Lets the processor address all of the graphics card's memory at once instead of through a 256 MB window. NVIDIA calls it Resizable BAR, AMD Smart Access Memory. It needs UEFI boot, Above 4G Decoding on, a card that supports it (NVIDIA RTX 30 series and later, AMD RX 6000 and later, Intel Arc) and a current graphics driver.",
-        "ru": "Позволяет процессору обращаться ко всей памяти видеокарты сразу, а не через окно в 256 МБ. NVIDIA называет это Resizable BAR, AMD — Smart Access Memory. Нужны загрузка в UEFI, включённый Above 4G Decoding, поддерживающая карта (NVIDIA RTX 30 и новее, AMD RX 6000 и новее, Intel Arc) и свежий драйвер."
+        "ru": "Позволяет процессору обращаться ко всей памяти видеокарты сразу, а не через окно в 256 МБ. NVIDIA называет это Resizable BAR, AMD — Smart Access Memory. Нужны загрузка в UEFI, включённый Above 4G Decoding, поддерживающая карта (NVIDIA RTX 30 и новее, AMD RX 6000 и новее, Intel Arc) и свежий графический драйвер."
       },
       "why": {
         "en": "The gain is usually small and differs by game; NVIDIA keeps a per-game list because a few games run slower with it. Mesura promises no figure.",
-        "ru": "Прирост обычно небольшой и зависит от игры; NVIDIA ведёт список по играм, потому что в некоторых играх с ним медленнее. Mesura не обещает цифр."
+        "ru": "Прирост обычно небольшой и зависит от игры; NVIDIA ведёт список игр, потому что некоторые с Resizable BAR работают медленнее. Mesura не обещает цифр."
       },
       "risk": {
         "en": "Turning CSM off while Windows is installed in legacy (MBR) mode makes Windows unable to start: check the Boot mode item first. On a card with an old video BIOS the setting does nothing until its maker's update is installed.",
-        "ru": "Отключение CSM при установке Windows в режиме legacy (MBR) не даст Windows запуститься: сначала проверьте пункт «Режим загрузки». На карте со старой видео-BIOS параметр ничего не делает, пока не установлено обновление от производителя."
+        "ru": "Если Windows установлена в режиме legacy (MBR), после отключения CSM она не запустится: сначала проверьте пункт «Режим загрузки». На карте со старым видео-BIOS параметр ничего не делает, пока не установлено обновление от производителя."
       },
       "steps": {
         "common": [
@@ -274,7 +274,7 @@
       },
       "why": {
         "en": "Updates add support for new processors, fix memory compatibility and sometimes serious faults (for 13th and 14th generation Intel desktop processors, a microcode update of 0x12B or later addresses the instability Intel described). An old BIOS is not a problem by itself: update for a reason.",
-        "ru": "Обновления добавляют поддержку новых процессоров, исправляют совместимость памяти и иногда серьёзные неисправности (для настольных процессоров Intel 13-го и 14-го поколений микрокод 0x12B и новее устраняет нестабильность, о которой писала Intel). Старый BIOS сам по себе не проблема: обновляйтесь по причине."
+        "ru": "Обновления добавляют поддержку новых процессоров, исправляют совместимость памяти и иногда серьёзные неисправности (для настольных процессоров Intel 13-го и 14-го поколений микрокод 0x12B и новее устраняет нестабильность, о которой писала Intel). Старый BIOS сам по себе не проблема: обновляйте его, только если есть причина."
       },
       "risk": {
         "en": "Flashing has a real risk: a power cut in the middle can leave a board unable to start. Do it on stable power (a laptop plugged in and charged), never interrupt it, use the maker's flash tool inside the BIOS (Q-Flash, EZ Flash, M-Flash, Instant Flash) and read the release notes first: some versions cannot be rolled back. Mesura doesn't do it for you on purpose.",
@@ -284,7 +284,7 @@
         "common": [
           {
             "en": "Note this page's BIOS version and date, and the board's name above.",
-            "ru": "Запомните версию и дату BIOS на этой странице и название платы выше."
+            "ru": "Запишите версию и дату BIOS на этой странице и название платы выше."
           },
           {
             "en": "Open the maker's support page for that exact board and read the notes of every version newer than yours.",
@@ -292,7 +292,7 @@
           },
           {
             "en": "Update only if a version fixes something you have or supports hardware you are adding. Put the file on a FAT32 USB stick and use the flash tool in the BIOS, not a tool inside Windows.",
-            "ru": "Обновляйтесь, только если версия исправляет то, что у вас есть, или поддерживает добавляемое железо. Положите файл на флешку FAT32 и используйте инструмент прошивки в BIOS, а не программу в Windows."
+            "ru": "Обновляйтесь, только если версия исправляет вашу проблему или поддерживает добавляемое железо. Положите файл на флешку FAT32 и используйте инструмент прошивки в BIOS, а не программу в Windows."
           }
         ]
       },
@@ -328,7 +328,7 @@
           },
           {
             "en": "In an administrator Command Prompt run mbr2gpt /validate /allowFullOS; if it passes, run mbr2gpt /convert /allowFullOS.",
-            "ru": "В командной строке от администратора выполните mbr2gpt /validate /allowFullOS; если проверка пройдена, выполните mbr2gpt /convert /allowFullOS."
+            "ru": "В командной строке, запущенной от имени администратора, выполните mbr2gpt /validate /allowFullOS; если проверка пройдена, выполните mbr2gpt /convert /allowFullOS."
           },
           {
             "en": "Restart into the BIOS, switch the boot mode to UEFI (turn CSM off) and save.",
@@ -362,11 +362,11 @@
       },
       "why": {
         "en": "Turn them on only if something you use asks for them. They are not a speed setting.",
-        "ru": "Включайте их, только если этого требует что-то из используемого. Это не параметр скорости."
+        "ru": "Включайте их, только если их требует то, чем вы пользуетесь. Это не параметр скорости."
       },
       "risk": {
         "en": "Secure Boot needs UEFI boot and a GPT disk (see Boot mode). Some old drivers and non-Windows boot loaders stop working with it; the keys can be reset in the BIOS if needed.",
-        "ru": "Для Secure Boot нужны загрузка UEFI и диск GPT (см. «Режим загрузки»). Некоторые старые драйверы и загрузчики не-Windows с ним не работают; при необходимости ключи можно сбросить в BIOS."
+        "ru": "Для Secure Boot нужны загрузка UEFI и диск GPT (см. «Режим загрузки»). Некоторые старые драйверы и загрузчики других систем с ним не работают; при необходимости ключи можно сбросить в BIOS."
       },
       "steps": {
         "common": [
@@ -476,7 +476,7 @@
       },
       "what": {
         "en": "Lets the processor run virtual machines efficiently. Windows needs it for WSL 2, Hyper-V, Windows Sandbox, Android emulators and virtualization-based security (Memory integrity); VirtualBox and VMware use it too.",
-        "ru": "Позволяет процессору эффективно запускать виртуальные машины. Windows нужна она для WSL 2, Hyper-V, Windows Sandbox, эмуляторов Android и защиты на основе виртуализации (Целостность памяти); VirtualBox и VMware тоже её используют."
+        "ru": "Позволяет процессору эффективно запускать виртуальные машины. Windows она нужна для WSL 2, Hyper-V, песочницы Windows, эмуляторов Android и защиты на основе виртуализации (Целостность памяти); VirtualBox и VMware тоже её используют."
       },
       "why": {
         "en": "Turn it on only if you use one of those. It does not change how fast games run by itself.",
@@ -580,15 +580,15 @@
       },
       "what": {
         "en": "On AMD Ryzen: Precision Boost Overdrive lets the processor boost within the board's power and temperature limits, and Curve Optimizer lowers the voltage per core so it can boost higher at the same power. On Intel: Turbo Boost is on by default; what boards add is power limits and 'multi-core enhancement' options. Windows cannot read any of these, so Mesura cannot say what is set.",
-        "ru": "На AMD Ryzen: Precision Boost Overdrive позволяет процессору разгоняться в пределах лимитов питания и температуры платы, а Curve Optimizer снижает напряжение на каждом ядре, чтобы оно разгонялось выше при той же мощности. На Intel: Turbo Boost включён по умолчанию, а платы добавляют лимиты мощности и опции «multi-core enhancement». Windows не может прочитать ничего из этого, поэтому Mesura не может сказать, что установлено."
+        "ru": "На AMD Ryzen: Precision Boost Overdrive позволяет процессору разгоняться в пределах лимитов мощности и температуры платы, а Curve Optimizer снижает напряжение на каждом ядре, чтобы оно разгонялось выше при той же мощности. На Intel: Turbo Boost включён по умолчанию, а платы добавляют лимиты мощности и опции «multi-core enhancement». Windows не может прочитать ничего из этого, поэтому Mesura не может сказать, какие значения заданы."
       },
       "why": {
         "en": "These are overclocking features. The gains are small and differ by chip and cooler; they are not a recommendation, and Mesura makes none.",
-        "ru": "Это функции разгона. Прирост небольшой и зависит от экземпляра чипа и охлаждения; это не рекомендация, и Mesura её не даёт."
+        "ru": "Это функции разгона. Прирост небольшой и зависит от экземпляра чипа и охлаждения; Mesura не рекомендует их включать и советов по ним не даёт."
       },
       "risk": {
         "en": "They can make the PC unstable, often at idle or light load (Curve Optimizer faults show up there), and AMD's own notes say using PBO may void the processor warranty. Change one thing at a time, in small steps (for example −10 on all cores), run a long load test (a game for an hour, then a stress test) and leave the PC idle for a while; undo at the first crash or restart. On 13th and 14th generation Intel desktop processors use the board's 'Intel Default Settings' profile unless you know what you are changing.",
-        "ru": "Они могут сделать ПК нестабильным, часто в простое или на лёгкой нагрузке (сбои Curve Optimizer проявляются именно там), а в собственных примечаниях AMD сказано, что использование PBO может лишить гарантии на процессор. Меняйте одно за раз, небольшими шагами (например, −10 на всех ядрах), запускайте долгий тест нагрузки (час игры, затем стресс-тест) и оставляйте ПК в простое; при первом сбое или перезагрузке верните как было. На настольных процессорах Intel 13-го и 14-го поколений используйте профиль платы «Intel Default Settings», если не знаете, что меняете."
+        "ru": "Они могут сделать ПК нестабильным, часто в простое или на лёгкой нагрузке (сбои Curve Optimizer проявляются именно там), а в собственных примечаниях AMD сказано, что использование PBO может лишить гарантии на процессор. Меняйте одно за раз, небольшими шагами (например, −10 на всех ядрах), запускайте долгий тест нагрузки (час игры, затем стресс-тест) и оставляйте ПК на некоторое время в простое; при первом сбое или перезагрузке верните как было. На настольных процессорах Intel 13-го и 14-го поколений используйте профиль платы «Intel Default Settings», если не знаете, что меняете."
       },
       "steps": {
         "common": [
@@ -664,7 +664,7 @@
       },
       "verify": {
         "en": "Mesura can't read these settings; the check is a stability test of your own.",
-        "ru": "Mesura не может прочитать эти параметры; проверка — собственный тест стабильности."
+        "ru": "Mesura не может прочитать эти параметры; проверьте сами тестом стабильности."
       },
       "links": []
     },
@@ -672,11 +672,11 @@
       "id": "pcie-link",
       "title": {
         "en": "Graphics card link (PCIe)",
-        "ru": "Линия видеокарты (PCIe)"
+        "ru": "Подключение видеокарты (PCIe)"
       },
       "what": {
         "en": "The card should run at the link its slot and the card support (usually x16, and Gen 4 or Gen 5 where both support it). Windows reports what the card can do, not always what it is doing now, and a card at idle lowers its link on purpose, so Mesura gives no verdict here.",
-        "ru": "Карта должна работать на линии, которую поддерживают слот и сама карта (обычно x16 и Gen 4 или Gen 5, где поддерживают оба). Windows сообщает, на что способна карта, а не всегда что она делает сейчас, а в простое карта нарочно снижает линию, поэтому Mesura здесь вердикта не выносит."
+        "ru": "Карта должна работать в режиме PCIe, который поддерживают слот и сама карта (обычно x16 и Gen 4 или Gen 5, где поддерживают оба). Windows сообщает, на что способна карта, а не всегда что она делает сейчас, а в простое карта намеренно снижает скорость подключения, поэтому Mesura здесь вердикта не выносит."
       },
       "why": {
         "en": "A card in a slot that is wired x4, or set to a lower generation in the BIOS, loses bandwidth. It is worth a look when you've moved cards or a riser is involved.",
@@ -684,7 +684,7 @@
       },
       "risk": {
         "en": "Forcing a generation in the BIOS can cause instability with a riser or an old card; leave it on Auto unless you have a reason.",
-        "ru": "Принудительное поколение в BIOS может вызвать нестабильность с райзером или старой картой; оставьте Auto без причины."
+        "ru": "Принудительное поколение в BIOS может вызвать нестабильность с райзером или старой картой; без причины не меняйте Auto."
       },
       "steps": {
         "common": [
@@ -694,7 +694,7 @@
           },
           {
             "en": "While the test runs, Bus Interface must show the card's full link (for example PCIe x16 4.0 @ x16 4.0). At idle it shows less on purpose.",
-            "ru": "Пока идёт тест, Bus Interface должен показывать полную линию карты (например, PCIe x16 4.0 @ x16 4.0). В простое он показывает меньше намеренно."
+            "ru": "Пока идёт тест, Bus Interface должен показывать полный режим карты (например, PCIe x16 4.0 @ x16 4.0). В простое он показывает меньше намеренно."
           },
           {
             "en": "If it stays lower under load, check the card is in the slot the manual names for it, reseat it, and look at the slot's speed setting in the BIOS (Auto is right).",

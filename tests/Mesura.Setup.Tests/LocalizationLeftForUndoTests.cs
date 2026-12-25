@@ -117,7 +117,7 @@ public sealed partial class LocalizationTests
 
     [Theory]
     [InlineData("en", "Unfinished", "reads as before", "doesn't mean", "Undo is still offered")]
-    [InlineData("ru", "Не завершено", "читается как прежде", "не значит", "«Отменить» по-прежнему доступна")]
+    [InlineData("ru", "Не завершено", "показывает прежнее значение", "не значит", "Отмена по-прежнему доступна")]
     public void The_line_for_a_change_left_for_undo_says_unfinished_switch_as_before_not_restored_and_undo_offered(string language, string unfinished, string asBefore, string notRestored, string undo)
     {
         var line = Strings(language)["Activity.LeftForUndoLine"];

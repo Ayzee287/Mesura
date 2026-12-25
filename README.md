@@ -39,7 +39,7 @@ it installs, and makes no promise that your games run faster: see [What it does 
 - **Activation** shows the Windows and Office licence state, and installs a product key you own and activates it through
   Windows' own licensing service, with a link to Microsoft's explanation. Mesura doesn't store or log the key and contains no activation workaround.
 - **System** shows this PC at a glance (processor, memory, graphics, drives, displays, power, firmware, Windows) and copies or saves the report.
-- **Activity** is the history of everything Mesura changed, with the exact previous value, and undoes it.
+- **Activity** is the history of what Mesura changed, with the exact previous value, and undoes it. Mouse pointers, a product key installed on Activation and `mesura network restore` are not listed there.
 - A command line, `cli\mesura.exe`, does the same from a terminal; anything that changes the PC previews by default and
   acts only with `--apply`.
 
@@ -50,7 +50,7 @@ it installs, and makes no promise that your games run faster: see [What it does 
 Windows SmartScreen may warn, because the installer is not code-signed: *More info*, then *Run anyway*, once you have checked the hash. Mesura then updates itself (see below).
 Details, silent install and all-users install: `docs/installing.md`.
 
-**Portable.** Unzip `Mesura-<version>-win-x64.zip` (the whole folder) anywhere and start `Mesura.exe`. A portable copy checks for updates too, and "Install" opens the verified installer.
+**No portable download.** Since 1.0.0 a release has only the installer. A portable copy from before that still checks for updates, and "Install" opens the verified installer.
 
 **Administrator rights depend on the install.** An **all-users** install (`Program Files`, `ALLUSERS=1`) asks Windows for administrator rights as soon as it starts (one Windows prompt, no dialog in front of it; decline it and Mesura keeps running without them and says which changes are skipped; Settings chooses between always asking Windows, a question first, and never), because changes to the whole PC need administrator rights, and has every function.
 A **per-user** install ("only for me", and what a silent install does unless told otherwise) lives in your profile, where any program you run could replace `Mesura.exe`, so Mesura never asks for administrator rights from there: functions that need none work, and the
@@ -64,10 +64,10 @@ It needs Windows 10 22H2 (64-bit) or Windows 11 and no other software: the .NET 
 
 ## If Mesura doesn't start
 
-1. Unzip the **whole** archive and start `Mesura.exe` from the unzipped folder (it needs the `.dll` files beside it; Mesura says so if they are missing).
+1. Run the installer again and choose *Repair*. `Mesura.exe` needs the `.dll` files beside it, so don't copy it out of its folder; Mesura says so if they are missing. A portable copy from before 1.0.0 needs its **whole** archive unzipped.
 2. Windows 11 with **Smart App Control** on blocks unsigned programs it doesn't know; Mesura isn't signed yet. Turn it off in Windows Security > App & browser control > Smart App Control (it cannot be turned back on without resetting Windows), or use a PC where it is off.
-3. Right-click the zip before unzipping > Properties > *Unblock*, or answer *More info > Run anyway* in SmartScreen.
-4. Double-click `Diagnose Mesura.cmd` in the folder: it reads (and changes nothing) and writes `Mesura-diagnostics-<time>.txt` on the Desktop. Send it with the report. Mesura's own start log is `%LOCALAPPDATA%\Mesura\logs\mesura-startup.log`.
+3. If Windows blocks the installer: once you have checked its SHA-256, right-click it > Properties > *Unblock*, or answer *More info > Run anyway* in SmartScreen.
+4. Download [`tools/diagnose/Diagnose-Mesura.ps1`](https://github.com/Ayzee287/Mesura/blob/v1.1.0/tools/diagnose/Diagnose-Mesura.ps1) and run it in PowerShell from the folder you saved it in: `powershell -ExecutionPolicy Bypass -File .\Diagnose-Mesura.ps1 -Folder "$env:ProgramFiles\Mesura"` (installed only for you: `"$env:LOCALAPPDATA\Programs\Mesura"`). It reads (and changes nothing) and writes `Mesura-diagnostics-<time>.txt` on the Desktop. Send it with the report. Mesura's own start log is `%LOCALAPPDATA%\Mesura\logs\mesura-startup.log`.
 
 Requirements: Windows 10 22H2 (build 19045) or later (64-bit) or Windows 11. No .NET or Visual C++ install is needed. Only the command line checks the Windows version; the installer and the window do not.
 
@@ -84,7 +84,7 @@ Requirements: Windows 10 22H2 (build 19045) or later (64-bit) or Windows 11. No 
 - **Importing app settings.** Close the app, also in the notification area, before you import its settings or undo an import, and keep it closed until the result is shown. If it starts meanwhile, Mesura says that the result isn't confirmed; close the app and apply the settings again. Mesura doesn't watch what the app does to its settings file afterwards. Discord Stable, PTB and Canary share Vencord's settings, so close every one you have open.
 - **PC setups saved by 1.0.0 or earlier** can name apps that were never on that PC as removed. This version leaves them installed. Mesura 1.0.0 itself would remove them together with their data, so open such a file here, or save the setup again with this version on the PC it came from. A setup saved by this version removes no app in 1.0.0; 1.0.0 restores its settings, but Mesura Reference comes there without its power plan, Balanced Mesura, except on a Ryzen X3D with two core dies. Services, Windows features, scheduled tasks, power and network values, boot settings, hibernation and memory compression that an older file lists outside a level are applied only when you tick them.
 - **Some apps you install by hand.** Vencord (its card says so) and NVCleanstall; Spotify's installer refuses administrator rights, so where every program gets them Mesura leaves it to you.
-- **Windows Home** ignores machine policies. Mesura marks those entries "not applicable" there instead of writing them.
+- **Windows Home** ignores machine policies. Mesura marks those entries "Not for this PC" there instead of writing them.
 - **Telemetry:** Mesura reduces what Windows lets you reduce. Windows always sends its *Required* diagnostic data on Home
   and Pro; Edge, Microsoft 365, Store apps, OneDrive and third-party software have their own settings. See the
   [telemetry table](docs/profile-review-2026-10.md#telemetry-what-mesura-controls-and-what-it-cant).
@@ -131,17 +131,17 @@ Mesura настраивает Windows 10 и 11 и показывает, что �
   для вашей учётной записи (Новости, Погода, Solitaire, Clipchamp, Cortana, Copilot и другие) и **отключает три компонента Windows** (старый
   Media Player, печать XPS, PowerShell 2.0). Отмена возвращает приложение, только если у Windows осталась его копия, иначе его нужно ставить из Store. Цена каждого пункта названа (параметров: 72, ещё 21 предлагаются без галочки, среди них аппаратное
   планирование GPU без подтверждённого прироста и отключение SmartScreen, то есть отказ от защиты). Настройки видеодрайвера, включая
-  Radeon Anti-Lag, с версии 1.0.0 придержаны и не применяются. Неприменимое к этому ПК не записывается и показывается с причиной.
+  Radeon Anti-Lag, с версии 1.0.0 в Mesura отключены и не применяются. Неприменимое к этому ПК не записывается и показывается с причиной.
 - Нужна Windows 10 22H2 (сборка 19045) или новее либо Windows 11, 64-разрядная. Программа разрабатывается и проверяется на Windows 11; на Windows 10 она должна работать, но не проверяется в каждом выпуске.
 - Установка: скачайте `Mesura-<версия>-x64.msi` (один установщик на двух языках), сверьте SHA-256 с `SHA256SUMS.txt` и запустите. Установщик спросит,
   для кого ставить: для всех пользователей ПК (рекомендуется и выбрано, Windows попросит права администратора) или только для вас (права не нужны).
-  Без установки: распакуйте архив целиком и запустите `Mesura.exe`.
+  Архива для запуска без установки нет, начиная с версии 1.0.0.
   SmartScreen может предупредить, что программа не распознана (файл не подписан): «Подробнее» → «Выполнить в любом случае».
   Ничего не меняется, пока вы не подтвердите применение.
 - Ограничения: большинство изменений проверено только на имитированных компонентах и в Windows Sandbox. На реальных ПК в версии 0.6 оба уровня целиком применены, прочитаны и
   отменены на двух ПК с Windows 11 (GeForce RTX 3080 и Radeon RX 9070 XT), где часть каждого уровня уже была на месте; **то, что добавлено в уровни
   позже (в том числе удаление приложений и компоненты Windows), на реальном ПК целиком не применялось**. Также проверены полный цикл
-  записи, чтения и отмены Radeon Anti-Lag (одна RX 9070 XT, версия 0.6; с тех пор придержан); три сетевых пресета применены, прочитаны и отменены каждый на одном реальном адаптере (Intel Wi-Fi AX201, Intel Ethernet I225-V без кабеля, Realtek 2.5GbE; более поздний запуск на Realtek завершился ошибкой, причина не установлена); **пресеты Killer Ethernet и Realtek Wi-Fi на реальном адаптере не записывались**; на Windows 10 и Windows Home не применялось ничего; на Windows Home политики помечаются «неприменимо»; применение настроек драйвера NVIDIA пока
+  записи, чтения и отмены Radeon Anti-Lag (одна RX 9070 XT, версия 0.6; с тех пор эта запись отключена); три сетевых пресета применены, прочитаны и отменены каждый на одном реальном адаптере (Intel Wi-Fi AX201, Intel Ethernet I225-V без кабеля, Realtek 2.5GbE; более поздний запуск на Realtek завершился ошибкой, причина не установлена); **пресеты Killer Ethernet и Realtek Wi-Fi на реальном адаптере не записывались**; на Windows 10 и Windows Home не применялось ничего; на Windows Home политики помечаются «Не для этого ПК»; применение настроек драйвера NVIDIA пока
   не проверено на видеокарте GeForce; обязательные диагностические данные Windows отключить нельзя — программа
   сокращает только то, что Windows позволяет сократить.
 - Если обновление не удалось, Windows Installer должен вернуть прежнюю версию. Так и было в сбоях, испытанных в Windows Sandbox при установке для одного пользователя и для всех; испытаны не все виды сбоев, на реальном ПК — ни один.

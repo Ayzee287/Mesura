@@ -97,7 +97,7 @@ machine-wide settings stay "needs administrator", which the window explains (bel
 **How the interface says it** (every place that used to say "restart as administrator" now says the true thing in a per-user install, through one rule, `Loc.AdminKey`: a `.PerUser` variant of the string):
 
 - the sidebar chip: "No admin rights" with "How to get full access", which opens an explanation (folder, why, the exact `msiexec ... ALLUSERS=1` route, the technical reason) instead of a prompt that cannot come;
-- Settings > Start-up: the "Ask for administrator rights at start" switch is shown off and disabled, with a note that it is not used in a per-user install, and a section "Administrator mode is unavailable in this install" with the reason;
+- Settings > Start-up: the "Administrator rights at start" choice is disabled, with a note that it is not used in a per-user install, and a section "Administrator mode is unavailable in this install" with the reason;
 - Setup page: the status chip reads "Per-user install: no administrator rights"; the confirmation before applying says how many changes will be skipped and that installing for all users applies them; the follow-up after a run says the same;
 - Tweaks, Debloat, Profiles and the other lists: the "Needs administrator" tag has a tooltip: restart as administrator (all-users install, not elevated) or install for all users (per-user install);
 - Activation: the note above the cards;

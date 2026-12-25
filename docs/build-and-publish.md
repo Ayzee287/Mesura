@@ -70,7 +70,7 @@ into that folder: if `-Out` points inside it, the script stops with an error. To
 
 Commits happen only on the owner's explicit authorisation, and nothing is pushed automatically.
 
-1. Build and test: `powershell -ExecutionPolicy Bypass -File tools\ci.ps1 -Release` (2026-12-17) builds Debug and Release and runs the four
+1. Build and test: `powershell -ExecutionPolicy Bypass -File tools\ci.ps1 -Release` (2026-12-17) builds Debug and Release and runs the five
    test executables directly in both, one PASS/FAIL line per project, exit 1 on any failure; `-UiNames` adds the accessible-name check in
    English and Russian (it starts the Debug app with `--no-elevate`; close Mesura first). Skipped tests are expected: in Debug, Setup skips
    13 GPU tests that count only in Release, 6 that need an elevated process (Sandbox scenario `nvpi-elevated`) and 1 that needs an NVIDIA
@@ -93,7 +93,7 @@ A release is a build of a clean, committed tree with no label, plus the hashes:
 2. `git status` is clean. From a PowerShell session in the repository run `& .\tools\publish.ps1 -Label ''` (an empty
    label cannot be passed through `powershell -File`). It cleans, publishes the app and the command line self-contained,
    copies `LICENSE`, `THIRD-PARTY-NOTICES.md`, `README.md` and `CHANGELOG.md` into the folder, and writes:
-   - `artifacts\current\Mesura-<version>-win-x64.zip` (the download),
+   - `artifacts\current\Mesura-<version>-win-x64.zip` (stays in the build folder: since 1.0.0 it is not attached to a release),
    - `artifacts\current\SHA256SUMS.txt` (the zip's SHA-256, to be attached to the release),
    - `artifacts\current\BUILD.txt` and `build.json` (version, commit, hashes of the zip and both executables),
    - `Mesura\EXE-SHA256.txt` inside the zip (the executables' hashes).

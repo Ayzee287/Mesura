@@ -1,9 +1,9 @@
 # For testers / Для тестировщиков
 
-Mesura 1.1.0-preview.1. Two things are asked of testers: (1) if an **earlier version did not start** on your PC, collect a diagnostic file;
+Mesura 1.1.0. Two things are asked of testers: (1) if an **earlier version did not start** on your PC, collect a diagnostic file;
 (2) if you have a **spare PC or a virtual machine**, run the operations test. English first, Russian below each part.
 
-Mesura 1.1.0-preview.1. От тестировщиков нужны две вещи: (1) если **прежняя версия не запускалась**, собрать диагностический файл;
+Mesura 1.1.0. От тестировщиков нужны две вещи: (1) если **прежняя версия не запускалась**, собрать диагностический файл;
 (2) если есть **запасной ПК или виртуальная машина**, прогнать тест операций. Русский текст идёт после английского в каждой части.
 
 ---
@@ -17,12 +17,13 @@ diagnostic file is for.
 
 **What to do (nothing is changed or sent; you send the file yourself):**
 
-1. Download the zip of the current version and unzip the **whole** archive to a folder such as `C:\Mesura` (not "Open" inside the zip).
-2. Open the folder and double-click **`Diagnose Mesura.cmd`**. It writes `Mesura-diagnostics-<time>.txt` on your Desktop. It reads only: Windows
+1. Install the current version from the release page, and download `tools/diagnose/Diagnose-Mesura.ps1` from the repository.
+2. In PowerShell, in the folder you saved the script to, run `powershell -ExecutionPolicy Bypass -File .\Diagnose-Mesura.ps1 -Folder "$env:ProgramFiles\Mesura"`
+   (installed only for you: `"$env:LOCALAPPDATA\Programs\Mesura"`). It writes `Mesura-diagnostics-<time>.txt` on your Desktop. It reads only: Windows
    version, Smart App Control state, whether Software Restriction Policy or AppLocker exist, TEMP and LOCALAPPDATA checks, the Windows event log
    entries about Mesura, and Mesura's start log. Your user name is replaced by `%USERNAME%`.
 3. To diagnose the **old** version instead, run it against the old folder: `powershell -ExecutionPolicy Bypass -File Diagnose-Mesura.ps1 -Folder "D:\path\to\old\Mesura"`.
-4. Start `Mesura.exe` from the new folder. If it does not start, run `Diagnose Mesura.cmd` again, then send **both** files:
+4. Start Mesura. If it does not start, run the script of step 2 again, then send **both** files:
    the diagnostics text and `%LOCALAPPDATA%\Mesura\logs\mesura-startup.log` (if it exists).
 5. Tell us: Windows 10 or 11, Home or Pro, whether Smart App Control is on, any antivirus, and what you saw (nothing, an error window, a SmartScreen warning).
 
@@ -39,12 +40,13 @@ starts there, the problem is *addressed*, not *resolved*. Smart App Control and 
 
 **Что сделать (ничего не меняется и не отправляется; файл вы присылаете сами):**
 
-1. Скачайте zip текущей версии и распакуйте **весь** архив в папку, например `C:\Mesura` (не открывайте программу прямо из архива).
-2. Откройте папку и дважды щёлкните **`Diagnose Mesura.cmd`**. На рабочем столе появится `Mesura-diagnostics-<время>.txt`. Скрипт только читает: версию Windows,
+1. Установите текущую версию со страницы выпуска и скачайте из репозитория `tools/diagnose/Diagnose-Mesura.ps1`.
+2. В PowerShell, в папке со скачанным скриптом, выполните `powershell -ExecutionPolicy Bypass -File .\Diagnose-Mesura.ps1 -Folder "$env:ProgramFiles\Mesura"`
+   (если Mesura установлена только для вас: `"$env:LOCALAPPDATA\Programs\Mesura"`). На рабочем столе появится `Mesura-diagnostics-<время>.txt`. Скрипт только читает: версию Windows,
    состояние Smart App Control, наличие политик SRP и AppLocker, проверки TEMP и LOCALAPPDATA, записи журнала событий Windows о Mesura и журнал запуска Mesura.
    Имя пользователя в путях заменено на `%USERNAME%`.
 3. Чтобы проверить **старую** версию, запустите скрипт для старой папки: `powershell -ExecutionPolicy Bypass -File Diagnose-Mesura.ps1 -Folder "D:\путь\к\старой\Mesura"`.
-4. Запустите `Mesura.exe` из новой папки. Если не запускается — снова запустите `Diagnose Mesura.cmd` и пришлите **оба** файла: диагностику и
+4. Запустите Mesura. Если не запускается, ещё раз выполните команду из шага 2 и пришлите **оба** файла: диагностику и
    `%LOCALAPPDATA%\Mesura\logs\mesura-startup.log` (если он есть).
 5. Напишите: Windows 10 или 11, Home или Pro, включён ли Smart App Control, какой антивирус, и что вы увидели (ничего, окно ошибки, предупреждение SmartScreen).
 
@@ -55,15 +57,16 @@ starts there, the problem is *addressed*, not *resolved*. Smart App Control and 
 
 ## 2. Operations test on a spare PC or VM / Тест операций на запасном ПК или ВМ
 
-The release folder contains `Test-MesuraOperations.ps1` (and `Test Mesura operations.cmd`). It checks the things that could not be tested on the
+Download `tools/tester/Test-MesuraOperations.ps1` from the repository; Mesura itself is installed from the release page. The script checks the things that could not be tested on the
 developer's PC: app removal and restore, a boot-entry setting, hibernation, the memory agent, a per-adapter setting and restore points. **Each result is
 read back with Windows' own tools, not with Mesura.**
 
 **Use a disposable machine or a VM, with a snapshot or checkpoint taken first.** It really changes the system (and reverts it).
 
-1. **Dry run first** (changes nothing): double-click `Test Mesura operations.cmd`. It lists what each scenario would do and what cannot run on this PC and why.
-2. **Real run**, in PowerShell **as administrator**, from the release folder:
-   `powershell -ExecutionPolicy Bypass -File .\Test-MesuraOperations.ps1 -Run -ConfirmTestMachine`
+1. **Dry run first** (changes nothing), in PowerShell, in the folder with the script:
+   `powershell -ExecutionPolicy Bypass -File .\Test-MesuraOperations.ps1 -Cli "$env:ProgramFiles\Mesura\cli\mesura.exe"`. It lists what each scenario would do and what cannot run on this PC and why.
+2. **Real run**, in PowerShell **as administrator**, from the same folder:
+   `powershell -ExecutionPolicy Bypass -File .\Test-MesuraOperations.ps1 -Cli "$env:ProgramFiles\Mesura\cli\mesura.exe" -Run -ConfirmTestMachine`
    (add `-Scenario Appx,Bcd` to run only some: `Info, Policy, RestorePoint, Appx, Bcd, Hibernate, MemoryAgent, Adapter`).
 3. The report is written to the Desktop (`Mesura-operations-test-<time>.md`). Send it.
 
@@ -86,15 +89,16 @@ Also test by hand in the window (Windows 10 and 11, Home and Pro if you can):
 - on a Windows **Home** PC, machine policy entries (telemetry, Edge excluded) should read "not for this PC" and never be written.
 - send what you saw, including anything that looked wrong, even if it did not seem important.
 
-Тестовый скрипт `Test-MesuraOperations.ps1` (и `Test Mesura operations.cmd`) лежит в папке релиза. Он проверяет то, что нельзя было проверить на ПК разработчика:
+Тестовый скрипт `tools/tester/Test-MesuraOperations.ps1` скачайте из репозитория, саму Mesura установите со страницы выпуска. Скрипт проверяет то, что нельзя было проверить на ПК разработчика:
 удаление и восстановление приложений, параметр загрузки, гибернацию, агент памяти, параметр сетевого адаптера и точки восстановления. **Каждый результат перепроверяется
 средствами самой Windows, а не Mesura.**
 
 **Используйте запасной ПК или ВМ, предварительно сделав снимок (checkpoint).** Скрипт реально меняет систему (и возвращает обратно).
 
-1. **Сначала пробный прогон** (ничего не меняет): дважды щёлкните `Test Mesura operations.cmd`. Он перечислит, что сделает каждый сценарий и что на этом ПК выполнить нельзя и почему.
-2. **Настоящий прогон** в PowerShell **от имени администратора** из папки релиза:
-   `powershell -ExecutionPolicy Bypass -File .\Test-MesuraOperations.ps1 -Run -ConfirmTestMachine`
+1. **Сначала пробный прогон** (ничего не меняет), в PowerShell, в папке со скриптом:
+   `powershell -ExecutionPolicy Bypass -File .\Test-MesuraOperations.ps1 -Cli "$env:ProgramFiles\Mesura\cli\mesura.exe"`. Он перечислит, что сделает каждый сценарий и что на этом ПК выполнить нельзя и почему.
+2. **Настоящий прогон** в PowerShell **от имени администратора** из той же папки:
+   `powershell -ExecutionPolicy Bypass -File .\Test-MesuraOperations.ps1 -Cli "$env:ProgramFiles\Mesura\cli\mesura.exe" -Run -ConfirmTestMachine`
    (`-Scenario Appx,Bcd` — только часть сценариев: `Info, Policy, RestorePoint, Appx, Bcd, Hibernate, MemoryAgent, Adapter`).
 3. Отчёт появится на рабочем столе (`Mesura-operations-test-<время>.md`). Пришлите его.
 

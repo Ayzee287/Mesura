@@ -19,7 +19,21 @@ internal static class AdapterCollector
 {
     public const string Source = "win32.DXCoreCreateAdapterFactory (adapters with DXCORE_ADAPTER_ATTRIBUTE_D3D11_GRAPHICS)";
 
-    public static unsafe AdapterData Collect()
+    /// <summary>
+    /// One reading at a time. DXCore hands every caller in the process the same objects, so .NET gives them the same wrappers: a second reading, on another kind of thread (a window's STA, the thread
+    /// pool), would find a wrapper made for that other thread or released under it, and fail with InvalidCastException or InvalidComObjectException. Each reading releases what it took before the next starts.
+    /// </summary>
+    private static readonly Lock OneReading = new();
+
+    public static AdapterData Collect()
+    {
+        lock (OneReading)
+        {
+            return CollectAlone();
+        }
+    }
+
+    private static unsafe AdapterData CollectAlone()
     {
         var factoryId = typeof(IDXCoreAdapterFactory).GUID;
         var created = PInvoke.DXCoreCreateAdapterFactory(&factoryId, out var factoryObject);
@@ -68,7 +82,15 @@ internal static class AdapterCollector
     /// <c>DXCoreAdapterPreference::Hardware</c> then <c>HighPerformance</c>, the order in which Windows offers adapters to an application that asks for high performance. Read only. <c>null</c> with the reason when
     /// the running Windows does not support that preference or the list could not be sorted: the order of enumeration is never passed off as this order.
     /// </summary>
-    public static unsafe IReadOnlyList<string>? HighPerformanceOrder(out string? problem)
+    public static IReadOnlyList<string>? HighPerformanceOrder(out string? problem)
+    {
+        lock (OneReading)
+        {
+            return OrderAlone(out problem);
+        }
+    }
+
+    private static unsafe IReadOnlyList<string>? OrderAlone(out string? problem)
     {
         problem = null;
         var factoryId = typeof(IDXCoreAdapterFactory).GUID;

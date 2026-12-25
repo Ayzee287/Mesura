@@ -2,6 +2,8 @@
 
 ## Two ways to have Mesura
 
+Since 1.0.0 a release has only the installer. The Portable column is about copies from earlier releases and about a build you make yourself (`docs/build-and-publish.md`).
+
 | | Installer (`Mesura-<version>-x64.msi`) | Portable (`Mesura-<version>-win-x64.zip`) |
 |---|---|---|
 | Install | wizard: a welcome page, who it is for (only you, or every user), then Install (no licence, folder or feature pages) | unzip the **whole** folder anywhere and run `Mesura.exe` |
@@ -66,7 +68,7 @@ The decisions are covered by tests with fakes; the real removal is not run yet (
 
 Uninstalling either copy is not expected to touch the other (two products) and the package never touches `%LOCALAPPDATA%\Mesura` (settings, history, profiles), which every copy of a user shares. The notice is set from the registry
 (`HKCU\Software\Mesura` for a per-user copy of the current user, `HKLM\Software\Mesura` for an all-users copy), so it does not see another user's per-user copy. What is proven: the package passes
-ICE validation and the notice's property logic works in a Windows Installer session in both languages. What is not: the pages were not clicked through on a clean VM, and nothing here has been
+ICE validation and the notice's property logic works in a Windows Installer session in both languages. What is not: the wizard was not clicked through for the all-users choice, and nothing here has been
 run through UAC (`docs/hardware-test-plan-0.5.md`, section A).
 
 ## From a manually unzipped Mesura
@@ -95,9 +97,9 @@ installer cannot finish, Windows Installer is meant to put the previous version 
 
 ## When something goes wrong
 
-- **The installer says it cannot write to the folder:** choose another folder, or install for the current user.
+- **The installer says it cannot write to the folder:** choose "only for me" in the wizard, or name another folder in a silent install (`INSTALLFOLDER`, above).
 - **"Another installation is in progress":** wait a minute; Windows Update or another installer is running.
-- **Mesura does not start after installing:** run `Diagnose Mesura.cmd` from the portable zip (read-only; it writes one text file to the Desktop), and attach that file when you report the problem.
+- **Mesura does not start after installing:** download `tools/diagnose/Diagnose-Mesura.ps1` from the repository and run it as the README says under "If Mesura doesn't start" (read-only; it writes one text file to the Desktop), and attach that file when you report the problem.
 - **A path with spaces, Cyrillic or a long name:** all supported by the installer, the updater and the app (checked).
 - **The update does not appear:** Settings > Updates > Check now says why (no internet, nothing published yet, verification failed).
 
