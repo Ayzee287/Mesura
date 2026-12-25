@@ -23,7 +23,7 @@ $oldInfo = Get-Content -Raw (Join-Path $Old 'build.json') | ConvertFrom-Json; $n
 $oldMsi = Join-Path $Old "Mesura-$($oldInfo.version)-x64.msi"; $newMsi = Join-Path $New "Mesura-$($newInfo.version)-x64.msi"
 $failMsi = Join-Path $New "test-only\Mesura-$($newInfo.version)-x64-FAILTEST.msi"
 if (-not (Test-Path $failMsi)) { $failMsi = Join-Path $New "Mesura-$($newInfo.version)-x64-FAILTEST.msi" }   # builds before rc2 kept it beside the installers
-$newRu = Join-Path $New "Mesura-$($newInfo.version)-x64-ru.msi"
+$newRu = Join-Path $New "Mesura-$($newInfo.version)-x64-ru.msi"   # builds before 1.0; since 1.0 one package carries both languages
 if (-not $Work) { $Work = Join-Path ([IO.Path]::GetTempPath()) ('mesura-inst-' + [Guid]::NewGuid().ToString('N').Substring(0, 6)) }
 $cyrillic = 'Программы'
 $install = Join-Path $Work "$cyrillic Mesura"
@@ -63,6 +63,13 @@ function Clients {
   }
   @($set.Keys)
 }
+# Every file of the install folder with its SHA-256, and what differs between two such readings.
+function Tree { $map = [ordered]@{}; foreach ($f in @(Get-ChildItem -LiteralPath $install -Recurse -File -ErrorAction SilentlyContinue | Sort-Object FullName)) { $map[$f.FullName.Substring($install.Length)] = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash }; $map }
+function Tree-Differences($before, $after) {
+  $d = @(); foreach ($k in $before.Keys) { if (-not $after.Contains($k)) { $d += "missing $k" } elseif ($after[$k] -ne $before[$k]) { $d += "changed $k" } }
+  foreach ($k in $after.Keys) { if (-not $before.Contains($k)) { $d += "extra $k" } }
+  $d
+}
 function Wipe { if (Test-Path -LiteralPath $install) { Remove-Item -LiteralPath $install -Recurse -Force -ErrorAction SilentlyContinue } }
 function Clean-Slate([string]$why) {
   # Whatever a scenario left is removed by the supported route (uninstall by each package); the check below fails loudly if it still isn't clean.
@@ -76,6 +83,8 @@ $lnkBackup = Join-Path $Work 'Mesura.lnk.bak'; $hadLnk = Test-Path $lnk; if ($ha
 if (Get-Process Mesura -ErrorAction SilentlyContinue) { throw 'Mesura is running; close it first.' }
 if (Reg) { throw 'Mesura is already registered for this user (HKCU\Software\Mesura); this check will not touch a real installation.' }
 if ((Products).Count -gt 0 -or (Clients).Count -gt 0) { throw "Windows Installer still knows Mesura on this PC (products: $((Products) -join ','); component clients: $((Clients) -join ',')). Remove it first." }
+# "Byte for byte" tells the old program from the new one only when they differ (S0-06, 2026-12-18).
+if ((Test-Path $oldMsi) -and (Hash (Join-Path $Old 'Mesura\Mesura.exe')) -eq (Hash (Join-Path $New 'Mesura\Mesura.exe'))) { throw "The old and the new build carry the same Mesura.exe: this check can't tell one from the other. Use two different builds." }
 $prop = 'INSTALLFOLDER="' + $install + '"'
 Write-Host "Old $($oldInfo.version), new $($newInfo.version); work folder $Work"
 try {
@@ -121,14 +130,37 @@ try {
       Check '[language] and the Russian one back over the English one' ($code -eq 0 -and (Products).Count -eq 1 -and (Reg).Language -eq 'ru') "exit $code"
       Msi $newMsi 'x' | Out-Null
     }
+    else {
+      # One package, two languages (1.0): the Russian texts are a transform inside it (1049). Windows Installer picks it by the user's language; TRANSFORMS forces it.
+      Write-Host "`n== languages of the one package" -ForegroundColor Cyan
+      Clean-Slate 'language'
+      $code = Msi $newMsi 'i' "$prop TRANSFORMS=:1049"
+      Check '[language] the Russian transform installs and registers its language (ru)' ($code -eq 0 -and (Reg).Language -eq 'ru' -and (Reg).Version -eq $newInfo.version) "exit $code, $((Reg).Language)"
+      Check '[language] the program is the same in both languages: Mesura.exe is the build, byte for byte' ((Hash (Join-Path $install 'Mesura.exe')) -eq (Hash (Join-Path $New 'Mesura\Mesura.exe')))
+      $code = Msi $newMsi 'x'
+      Check '[language] the Russian install uninstalls completely' ($code -eq 0 -and -not (Reg) -and (Products).Count -eq 0 -and (Clients).Count -eq 0 -and -not (Test-Path -LiteralPath $install)) "exit $code"
+      Msi $oldMsi 'i' "$prop TRANSFORMS=:1049" | Out-Null
+      $was = (Reg).Language
+      $code = Msi $newMsi 'i' "$prop TRANSFORMS=:1049"
+      Check '[language] a Russian install is upgraded in Russian: one product, language still ru' ($was -eq 'ru' -and $code -eq 0 -and (Reg).Version -eq $newInfo.version -and (Reg).Language -eq 'ru' -and (Products).Count -eq 1) "was $was, exit $code, now $((Reg).Language)"
+      Clean-Slate 'language without a transform'
+      $code = Msi $newMsi 'i' "$prop TRANSFORMS=:1033"
+      $results.Add("      INFO [language] TRANSFORMS=:1033 (English asked for by name): exit $code, language '$((Reg).Language)'")
+      Clean-Slate 'after languages'
+    }
 
     if (Test-Path $failMsi) {
       Write-Host "`n== a failed update" -ForegroundColor Cyan
       Clean-Slate 'failed update'
       Msi $oldMsi 'i' $prop | Out-Null
-      $oldHash = Hash (Join-Path $install 'Mesura.exe'); $oldFiles = Files
+      $oldHash = Hash (Join-Path $install 'Mesura.exe'); $oldFiles = Files; $treeBefore = Tree
       $code = Msi $failMsi 'i' $prop
+      $failLog = Get-Content -Raw (Join-Path $Work "msi-$($script:n)-i.log")
       Check '[failed update] the failing package reports failure' ($code -ne 0) "exit $code"
+      # Windows Installer's own log: the program file was copied by this install before the failure, so there was something to put back (a failure before that would pass on nothing).
+      Check '[failed update] the failing install had already written the new Mesura.exe when it failed (Windows Installer log)' ($failLog -match '(?s)Executing op: FileCopy\([^\r\n]*Mesura\.exe.*Executing op: CustomActionSchedule\(Action=TestFailInstall') ''
+      $diff = @(Tree-Differences $treeBefore (Tree))
+      Check '[failed update] every file of the folder is what it was before (none missing, changed or left over)' ($treeBefore.Count -gt 5 -and $diff.Count -eq 0) "$($treeBefore.Count) files; $($diff -join ', ')"
       Check '[failed update] the previous version is back: registry and files, byte for byte' ((Reg).Version -eq $oldInfo.version -and (Hash (Join-Path $install 'Mesura.exe')) -eq $oldHash -and (Files) -eq $oldFiles) "registry $((Reg).Version), files $(Files)/$oldFiles"
       Check '[failed update] exactly one product is registered (no ghost of the failed package)' ((Products).Count -eq 1) ((Products) -join ',')
       $code = Msi $oldMsi 'x'
@@ -148,7 +180,7 @@ try {
   }
   else { Skip '[failed update] and [failed first install]' "no FAILTEST package at $failMsi (tools\build-installer.ps1 -FailInstall)" }
 
-  Skip '[cancel] cancelling the wizard / mid-install' 'needs the interactive wizard; a cancel mid-install is a rollback like the failed scenarios above (exit 1602); to be clicked through by a tester (docs/testing-0.3.md)'
+  Skip '[cancel] cancelling the wizard / mid-install' 'needs the interactive wizard: Windows Sandbox scenario installer-cancel (tools\sandbox\inside\installer-cancel.ps1)'
 }
 finally {
   Get-Process Mesura -ErrorAction SilentlyContinue | Stop-Process -Force

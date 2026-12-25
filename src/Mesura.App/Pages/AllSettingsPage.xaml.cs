@@ -18,10 +18,11 @@ public partial class AllSettingsPage : UserControl, IDockPage
         SearchBox.SelectAll();
     }
 
-    /// <summary>Space on a selected entry ticks or unticks it, so the list works without a mouse.</summary>
+    /// <summary>Space on a selected entry ticks or unticks it, so the list works without a mouse. The list itself answers Space by selecting the row
+    /// and says the key is handled, so this has to come first (PreviewKeyDown); on a button or the tick box inside the row Space stays theirs.</summary>
     private void OnListKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Space && List.SelectedItem is SettingRow { CanSelect: true } row)
+        if (e.Key == Key.Space && e.OriginalSource is ListBoxItem { DataContext: SettingRow { CanSelect: true } row })
         {
             row.Selected = !row.Selected;
             e.Handled = true;

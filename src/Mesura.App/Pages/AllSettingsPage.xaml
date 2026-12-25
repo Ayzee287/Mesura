@@ -158,7 +158,7 @@
                 </StackPanel>
                 <ListBox x:Name="List" Grid.Row="1" Style="{StaticResource SelectableList}" ItemContainerStyle="{StaticResource CardItem}" ItemTemplate="{StaticResource TweakCard}"
                          ItemsSource="{Binding View}" SelectedItem="{Binding SelectedRow}" VirtualizingPanel.IsVirtualizingWhenGrouping="True"
-                         KeyDown="OnListKeyDown">
+                         PreviewKeyDown="OnListKeyDown">
                     <!-- With grouping, the list's own panel lays out the cards inside each group. -->
                     <ListBox.ItemsPanel>
                         <ItemsPanelTemplate>

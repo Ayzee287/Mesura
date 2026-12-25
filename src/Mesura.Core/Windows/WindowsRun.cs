@@ -82,7 +82,8 @@ public sealed record RecordedChange(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? DriverVersion = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? GpuIdentity = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool PendingRestart = false,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool LeftForUndo = false)
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool LeftForUndo = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? WrittenUtc = null)
 {
     // PendingRestart (1.0 F3, F3-04; P7 D4): the GPU writer said the driver took the change but applies it only at the next restart (AMD SmartAccess Memory), so a reading may still show the state
     // from before. Until then that state is Mesura's change waiting, not a change made by someone else: Undo still reaches it and the drift model says it waits. Absent in records before 1.0 F3.
@@ -91,6 +92,9 @@ public sealed record RecordedChange(
     // Written (RecoverySettlement's LeftForUndo). The switch alone doesn't show whether the write moved the settings beside it (Chill, Boost, Enhanced Sync, the target and its value), so the change
     // is kept in the run's record for Undo, which reaches the writer's own undo although the switch reads as before; the writer reads the whole group and puts back what differs. Never set by an
     // apply or an undo, and absent in records before 1.0 F3.
+    //
+    // WrittenUtc (2026-12-25): when the sitting that made the change ended, set only as a setup's sittings become one record (SetupRun.Then). With another run between two sittings, the record's own times
+    // don't say which of the two wrote a setting last. Absent in the record of one sitting, whose own time is the change's, in older records and in what an undo writes.
 
     /// <summary>Whether restoring this change needs elevation, by the same rule applying it did.</summary>
     public bool NeedsElevation => Kind switch
@@ -117,18 +121,124 @@ public enum WindowsOpStatus
     Observation,
     Reverted,
 
-    /// <summary>A revert left the setting alone because it changed again since the run (the user's newer choice wins).</summary>
+    /// <summary>
+    /// A revert left every setting of the operation alone: each already reads as before, changed again since the run (the user's newer choice wins), is no longer on
+    /// this PC, or couldn't be read (<see cref="WindowsOpOutcome.Left"/> says which).
+    /// </summary>
     RevertSkipped,
 }
 
 /// <summary>The result of one operation, with the changes it made.</summary>
+/// <param name="Failure">
+/// Why a failed operation failed, as one of the <see cref="WindowsFailure"/> codes, when that is known (product quality, Phase 1, MQ-07): the window words it in the
+/// user's language and the raw tool text stays in <see cref="Detail"/>. <c>null</c> when unclassified and in records made before it existed.
+/// </param>
 public sealed record WindowsOpOutcome(
     string OperationId,
     string Name,
     WindowsOpStatus Status,
     string Detail,
     Activation Activation,
-    IReadOnlyList<RecordedChange> Changes)
+    IReadOnlyList<RecordedChange> Changes,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Failure = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<LeftChange>? Left = null)
 {
     public bool Ok => Status is not (WindowsOpStatus.Failed or WindowsOpStatus.NeedsElevation or WindowsOpStatus.Unknown or WindowsOpStatus.Blocked);
+}
+
+/// <summary>
+/// A setting an undo left as it is, and why (product quality, Phase 2): it already reads as before the run, it was changed since, the device or the driver's setting
+/// isn't on this PC now (an adapter removed, replaced or reinstalled under a new identity), or it couldn't be read now. Kept in the undo's record; <c>null</c> in
+/// records made before it existed.
+/// </summary>
+public sealed record LeftChange(string Target, string Why);
+
+/// <summary>The reasons a <see cref="LeftChange"/> gives; each says only what a reading showed.</summary>
+public static class LeftReason
+{
+    /// <summary>The setting reads as it did before the run: already put back (or the run's change was undone by someone else).</summary>
+    public const string AlreadyBack = "already-back";
+
+    /// <summary>The setting reads a third value: changed since the run. The newer choice wins.</summary>
+    public const string Changed = "changed";
+
+    /// <summary>The device, or the driver's setting, isn't on this PC now: nothing can be written to it.</summary>
+    public const string Gone = "gone";
+
+    /// <summary>The setting couldn't be read now: nothing was written blind, and Undo can be run again.</summary>
+    public const string Unreadable = "unreadable";
+
+    public static IReadOnlyList<string> All { get; } = [AlreadyBack, Changed, Gone, Unreadable];
+}
+
+/// <summary>
+/// Why a Windows change failed, as a short code kept in the record (<see cref="WindowsOpOutcome.Failure"/>). A code says only what the evidence shows: a tool's
+/// own error category or Mesura's reading after the write, never a guess from the wording of a message (tools word their errors in the display language).
+/// </summary>
+public static class WindowsFailure
+{
+    /// <summary>The write was accepted, but a new reading shows another value (a policy, the driver or Windows kept or reset it).</summary>
+    public const string NotKept = "not-kept";
+
+    /// <summary>Windows or the driver reported the setting as not supported or not present here.</summary>
+    public const string NotSupported = "not-supported";
+
+    /// <summary>Windows or the driver refused the value as invalid.</summary>
+    public const string ValueRefused = "value-refused";
+
+    /// <summary>Access was denied.</summary>
+    public const string AccessDenied = "access-denied";
+
+    /// <summary>A network adapter didn't come back up after the change.</summary>
+    public const string AdapterNotBack = "adapter-not-back";
+
+    /// <summary>The tool didn't finish in time and was stopped.</summary>
+    public const string TimedOut = "timed-out";
+
+    /// <summary>The tool failed for a reason it didn't classify (its own text is in the detail).</summary>
+    public const string ToolFailed = "tool-failed";
+
+    /// <summary>
+    /// The current value couldn't be read, or reads as something Mesura couldn't give back (a tool's output in another display language, product quality S-03),
+    /// so there is no before-image and nothing was written.
+    /// </summary>
+    public const string Unreadable = "unreadable";
+}
+
+/// <summary>
+/// A Windows write that failed, with what is known about why (<see cref="WindowsFailure"/>) and the tool's own text for the technical details. Thrown by the
+/// writer (<c>WindowsWriter</c>) and by the engine's reading after a write; an <see cref="InvalidOperationException"/>, so every existing handler still catches it.
+/// </summary>
+public sealed class WindowsWriteException : InvalidOperationException
+{
+    public WindowsWriteException(string message, string failure, string? technical = null, Exception? inner = null)
+        : base(message, inner)
+    {
+        Failure = failure;
+        Technical = technical;
+    }
+
+    public WindowsWriteException()
+        : this("A Windows write failed.", WindowsFailure.ToolFailed)
+    {
+    }
+
+    public WindowsWriteException(string message)
+        : this(message, WindowsFailure.ToolFailed)
+    {
+    }
+
+    public WindowsWriteException(string message, Exception inner)
+        : this(message, WindowsFailure.ToolFailed, null, inner)
+    {
+    }
+
+    /// <summary>One of the <see cref="WindowsFailure"/> codes.</summary>
+    public string Failure { get; }
+
+    /// <summary>The tool's own error text (bounded, possibly in the display language), or <c>null</c>.</summary>
+    public string? Technical { get; }
+
+    /// <summary>The message with the tool's text after it, as the record's detail keeps it.</summary>
+    public string WithTechnical => Technical is { Length: > 0 } t ? $"{Message} Windows said: {t}" : Message;
 }

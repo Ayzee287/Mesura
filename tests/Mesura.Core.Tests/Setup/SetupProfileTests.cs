@@ -50,7 +50,7 @@ public sealed class SetupProfileTests
     [InlineData("\"bundles\": [\"nope\"]", "'nope'")]
     [InlineData("\"configBundle\": \"x.json\", \"configApps\": [\"chrome\"]", "'chrome'")]
     [InlineData("\"configBundle\": \"C:\\\\Users\\\\me\\\\x.json\"", "relative")]
-    [InlineData("\"description\": \"empty\"", "selects nothing")]
+    [InlineData("\"description\": \"empty\"", "selects nothing: give it 'apps', 'bundles', a 'configBundle', 'levels', 'windows', 'removedApps' or 'nvidia'.")]
     public void Invalid_profiles_are_rejected_with_a_pointed_message(string body, string expected)
     {
         var e = Assert.Throws<FormatException>(() => SetupProfile.Parse(Profile(body), AppCatalog.Default));
@@ -88,6 +88,57 @@ public sealed class SetupProfileTests
         Assert.Equal(profile.Windows, back.Windows);
         Assert.Equal("my-setup.settings.json", back.ConfigBundle);
         Assert.DoesNotContain("bundles", profile.ToJson(), StringComparison.Ordinal); // empty lists aren't written
+    }
+
+    [Fact]
+    public void A_saved_setup_never_carries_what_only_happens_to_be_so_on_this_PC()
+    {
+        // Found by the round trip through two Windows (2026-12-24): apps that were never on the first PC, a service and a feature Windows already ships that way, and plan values were all saved
+        // as "applied", so restoring the setup would have removed apps from the second PC that nobody had chosen to remove.
+        var windows = Mesura.Core.Windows.WindowsCatalog.Default;
+        string[] byChance = ["apps.remove-photos", "services.print-on", "features.recall-off", "network.tcp-heuristics-off", "cpu.core-parking-off", "power.balanced"];
+        var state = byChance.Append("explorer.show-extensions")
+            .Select(id => new Mesura.Core.Windows.OperationEvaluation(windows.ById(id)!, Mesura.Core.Windows.OperationState.Applied, "", [])).ToList();
+
+        Assert.Equal(["explorer.show-extensions"], SetupProfile.FromMachine("pc", "", [], state, null).Windows);
+        // Chosen here, a service or a feature is carried. Removing an app never is, as a setting: which apps went is a list of its own (AppRemoval).
+        var chosen = SetupProfile.FromMachine("pc", "", [], state, null, chosenHere: new HashSet<string> { "services.print-on", "explorer.show-extensions", "apps.remove-photos" }, removedApps: ["Microsoft.Windows.Photos"]);
+        Assert.Equal(["explorer.show-extensions", "services.print-on"], chosen.Windows.Order(StringComparer.Ordinal));
+        Assert.Equal(["Microsoft.Windows.Photos"], chosen.RemovedApps);
+    }
+
+    [Fact]
+    public void A_registry_value_nobody_set_with_Mesura_is_named_and_not_saved_as_a_choice()
+    {
+        // An untouched Windows already has the advertising ID off or its own processor priority value, depending on how it was installed (seen in Windows Sandbox, 2026-12-24).
+        var windows = Mesura.Core.Windows.WindowsCatalog.Default;
+        var state = new[] { "privacy.no-advertising-id", "cpu.win32-priority-separation-default", "explorer.show-extensions", "services.print-on", "apps.remove-photos" }
+            .Select(id => new Mesura.Core.Windows.OperationEvaluation(windows.ById(id)!, Mesura.Core.Windows.OperationState.Applied, "", [])).ToList();
+        var chosen = new HashSet<string> { "explorer.show-extensions" };
+
+        Assert.Equal(["explorer.show-extensions"], SetupProfile.FromMachine("pc", "", [], state, null, chosenHere: chosen).Windows);
+        Assert.Equal(["privacy.no-advertising-id", "cpu.win32-priority-separation-default"], SetupProfile.NotChosen(state, null, chosen).Select(o => o.Id)); // not services, features and apps: half a Windows
+        Assert.Empty(SetupProfile.FromMachine("pc", "", [], state, null, chosenHere: new HashSet<string>()).Windows);
+    }
+
+    [Fact]
+    public void A_setting_waiting_for_a_restart_or_a_sign_out_is_saved_too()
+    {
+        // Found by the same round trip: a setup is often saved right after it was made and before Windows restarts, and what still waited for that was left out without a word.
+        var windows = Mesura.Core.Windows.WindowsCatalog.Default;
+        var waiting = new Mesura.Core.Windows.OperationEvaluation(windows.ById("input.accessibility-shortcuts-off")!, Mesura.Core.Windows.OperationState.PendingRestart, "", []);
+
+        Assert.Equal(["input.accessibility-shortcuts-off"], SetupProfile.FromMachine("pc", "", [], [waiting], null).Windows);
+    }
+
+    [Fact]
+    public void A_saved_setup_says_which_Mesura_wrote_it_and_older_files_without_it_still_open()
+    {
+        var profile = SetupProfile.FromMachine("pc", "", [new AppPlanItem(AppCatalog.Default.ById("brave")!, InstallState.Installed)], [], null) with { SavedWith = "1.1.0" };
+        Assert.Equal("1.1.0", SetupProfile.Parse(profile.ToJson(), AppCatalog.Default).SavedWith);
+        Assert.Null(SetupProfile.Parse(Profile("\"apps\": [\"brave\"]"), AppCatalog.Default).SavedWith);
+        Assert.DoesNotContain("savedWith", (profile with { SavedWith = null }).ToJson(), StringComparison.Ordinal);
+        Assert.Null(SetupProfile.Parse(Profile("\"apps\": [\"brave\"], \"savedWith\": \"<b>not a version</b>\""), AppCatalog.Default).SavedWith);
     }
 
     [Fact]

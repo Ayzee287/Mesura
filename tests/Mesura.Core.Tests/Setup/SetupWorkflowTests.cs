@@ -114,6 +114,27 @@ public sealed class SetupWorkflowTests
         var retried = first.Then(SetupRun.Create("r", "setup", null, "a", "d", [], [],
             [new WindowsOpOutcome("op.a", "A", WindowsOpStatus.Failed, "denied", Activation.Reboot, [])]));
         Assert.Equal(WindowsOpStatus.Failed, Assert.Single(retried.WindowsSteps).Status);
+
+        // … and what the first sitting wrote stays there to be undone: a failed second try didn't put it back.
+        Assert.Equal([change], retried.WindowsSteps.Single().Changes.Select(c => c with { WrittenUtc = null }));
+    }
+
+    /// <summary>A change that couldn't be put back in the first sitting is already in place in the second, which therefore writes only the rest: the record needs both to undo the setting.</summary>
+    [Fact]
+    public void A_later_sitting_adds_its_changes_to_the_first_ones_and_drops_none()
+    {
+        static RecordedChange Value(string name, string before) => new(ChangeKind.Registry, $@"HKCU\Software\X\{name}", "HKCU", @"Software\X", name, RegistryKind.DWord, before, "1");
+        static SetupRun Sitting(WindowsOpStatus status, params RecordedChange[] changes) =>
+            SetupRun.Create("r", "setup", null, "a", "b", [], [], [new WindowsOpOutcome("op.a", "A", status, "", Activation.Reboot, changes)]);
+
+        var run = Sitting(WindowsOpStatus.Failed, Value("Y", "0")).Then(Sitting(WindowsOpStatus.Applied, Value("Z", "5")));
+
+        var step = Assert.Single(run.WindowsSteps);
+        Assert.Equal(WindowsOpStatus.Applied, step.Status);
+        Assert.Equal([Value("Y", "0"), Value("Z", "5")], step.Changes.Select(c => c with { WrittenUtc = null })); // in the order they were made; undo goes backwards
+
+        // The same sitting recorded again (after every step) adds nothing twice.
+        Assert.Equal(2, run.Then(Sitting(WindowsOpStatus.Applied, Value("Z", "5"))).WindowsSteps.Single().Changes.Count);
     }
 
     [Fact]

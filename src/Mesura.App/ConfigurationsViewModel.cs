@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Mesura.Core.Config;
 using Mesura.Core.Setup;
 using Mesura.Platform.Windows;
+using Mesura.Setup.Windows;
 using Mesura.Setup.Windows.Config;
 using Microsoft.Win32;
 
@@ -497,7 +498,7 @@ public sealed class ConfigurationsViewModel : Observable, IPageState
             var title = saved ? Loc.Format("Config.ConfirmRestore", card.Name) : Loc.Format("Config.ConfirmDefaults", card.Name);
             var names = RunActions.SettingNames(outcome);
             if (!ConfirmDialog.Ask(title, Loc.Plural("Config.ConfirmCount", names.Count), names,
-                    Loc.Format("Config.ConfirmNote", card.Name), Loc.Get("Config.Apply")))
+                    Loc.Format(ConfigWords.ConfirmNote(card.Port.Id), card.Name), Loc.Get("Config.Apply")))
             {
                 return;
             }
@@ -518,7 +519,7 @@ public sealed class ConfigurationsViewModel : Observable, IPageState
             Result.Show(result?.Status == ConfigImportStatus.Applied ? Tone.Ok : Tone.Warn,
                 result?.Status == ConfigImportStatus.Applied
                     ? Loc.Format(saved ? "Config.ResultRestoredSaved" : "Config.ResultApplied", card.Name)
-                    : Loc.Format("Config.ResultNotApplied", card.Name),
+                    : Loc.Format(result?.Written.Count > 0 ? "Config.ResultNotConfirmed" : "Config.ResultNotApplied", card.Name),
                 string.Join("\n", followUps), details: run is null ? null : () => _openActivity(run.Id),
                 technical: run is null ? null : RunActions.TechnicalLines(run));
         }
@@ -534,7 +535,7 @@ public sealed class ConfigurationsViewModel : Observable, IPageState
     {
         if (card.UndoRun is not { } runId
             || !ConfirmDialog.Ask(Loc.Format("Config.ConfirmUndo", card.Name), Loc.Get("Config.ConfirmUndoMessage"),
-                note: Loc.Format("Config.ConfirmNote", card.Name), confirm: Loc.Get("Undo.Action")))
+                note: Loc.Format(ConfigWords.ConfirmNote(card.Port.Id), card.Name), confirm: Loc.Get("Undo.Action")))
         {
             return;
         }
@@ -543,8 +544,9 @@ public sealed class ConfigurationsViewModel : Observable, IPageState
         var change = _services.BeginChange();
         try
         {
-            var started = DateTimeOffset.UtcNow;
-            var id = SetupRun.NewId(started, "config-restore");
+            var clock = RunClock.After(_services.Store, runId, () => DateTimeOffset.UtcNow);
+            var started = clock();
+            var id = _services.Store.NewRunId(started, "config-restore");
             var outcome = await Task.Run(() => ConfigService.RestoreBackups(card.Port, runId, card.UndoFiles, _services.Store, id));
             if (outcome.Written.Count == 0 && outcome.Status is ConfigImportStatus.Unchanged or ConfigImportStatus.ChangedSince)
             {
@@ -555,7 +557,7 @@ public sealed class ConfigurationsViewModel : Observable, IPageState
             }
 
             // Recorded whatever happened (restored, skipped while the app ran, failed), as an undo from Activity is.
-            var run = SetupRun.Create(id, "config-restore", null, SetupRun.Stamp(started), SetupRun.Stamp(DateTimeOffset.UtcNow), [], [outcome]);
+            var run = SetupRun.Create(id, "config-restore", null, SetupRun.Stamp(started), SetupRun.Stamp(clock()), [], [outcome], undoOf: runId);
             var error = Dialogs.TryRecord(_services, run);
             _appliedNow.Remove(card.Port.Id);
             Result.Show(outcome.Status == ConfigImportStatus.Applied ? Tone.Ok : Tone.Warn,
@@ -563,16 +565,16 @@ public sealed class ConfigurationsViewModel : Observable, IPageState
                 {
                     ConfigImportStatus.Applied => Loc.Format("Config.ResultRestored", card.Name),
                     ConfigImportStatus.ChangedSince => Loc.Get("Undo.Partial"), // one file put back, another changed since
-                    ConfigImportStatus.SkippedAppRunning => Loc.Format("FollowUp.AppRunning", card.Name),
-                    _ => Loc.Format("FollowUp.ConfigFailed", card.Name),
+                    _ => outcome.Written.Count > 0 ? Loc.Format("Config.UndoNotConfirmed", card.Name) : Loc.Format(ConfigWords.FollowUp(run, outcome)!, card.Name),
                 },
                 string.Join("\n", new[]
                 {
+                    outcome.Status is ConfigImportStatus.SkippedAppRunning or ConfigImportStatus.Failed && outcome.Written.Count > 0 ? Loc.Format(ConfigWords.FollowUp(run, outcome)!, card.Name) : "",
                     outcome.Status == ConfigImportStatus.ChangedSince ? Loc.Format("FollowUp.ConfigChangedSince", card.Name) : "",
                     error ?? "",
                 }.Where(t => t.Length > 0)),
                 details: error is null ? () => _openActivity(run.Id) : null,
-                technical: outcome.Status == ConfigImportStatus.Failed ? outcome.Detail : null);
+                technical: outcome.Status == ConfigImportStatus.Failed || outcome.NotConfirmed ? outcome.Detail : null);
         }
         finally
         {

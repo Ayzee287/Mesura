@@ -33,6 +33,10 @@
   <!-- WinForms and System.Drawing are used only by the tray (they import or qualify the namespaces themselves). Keeping
        them out of the implicit usings avoids Application/MessageBox/Brush clashing with WPF across the project. -->
   <ItemGroup>
+    <InternalsVisibleTo Include="Mesura.App.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />
   </ItemGroup>

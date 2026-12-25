@@ -24,6 +24,40 @@ public sealed partial class SetupStore
         return path;
     }
 
+    /// <summary>
+    /// Keeps a snapshot taken at <paramref name="takenAt"/> under a new id: that second and its words, or the next free second. It never replaces one that is there, also when two Mesuras save at the same moment:
+    /// Windows gives a name to one of them only, and the other takes the next.
+    /// </summary>
+    public (string Id, string Path) SaveNetworkSnapshot(DateTimeOffset takenAt, string words, string json)
+    {
+        ArgumentNullException.ThrowIfNull(words);
+        ArgumentNullException.ThrowIfNull(json);
+        var clean = new string([.. words.Select(c => char.IsLetterOrDigit(c) ? c : '-')]).Trim('-');
+        var content = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(json);
+#pragma warning disable RS0030 // The setup component's one file writer: its own network snapshots (class remarks).
+        Directory.CreateDirectory(NetworkFolder);
+#pragma warning restore RS0030
+        for (var at = takenAt.UtcDateTime; ; at = at.AddSeconds(1))
+        {
+            var id = $"{at:yyyyMMdd'T'HHmmss'Z'}-{(clean.Length == 0 ? "snapshot" : clean)}";
+            var path = NetworkPath(id);
+            if (File.Exists(path))
+            {
+                continue;
+            }
+
+            try
+            {
+                WriteDurably(path, content, replace: false);
+                return (id, path);
+            }
+            catch (IOException) when (File.Exists(path))
+            {
+                // Another one got this name between the look and the write; that one stays.
+            }
+        }
+    }
+
     /// <summary>The text of a network snapshot, or <c>null</c> when there is none by that id.</summary>
     public string? ReadNetworkSnapshot(string id)
     {

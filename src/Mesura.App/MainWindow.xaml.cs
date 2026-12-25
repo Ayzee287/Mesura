@@ -77,6 +77,7 @@ public partial class MainWindow : Window
         ApplyExperimentalNotice();
         Loc.Instance.LanguageChanged += ApplyExperimentalNotice;
         Loaded += (_, _) => OnWindowSizeChanged(this, null!);
+        ActionZone.LayoutUpdated += (_, _) => FitDock();
 
         services.Log("Mesura ready. Everything previews before it changes anything; nothing is sent anywhere.");
         foreach (var stale in new[]
@@ -104,6 +105,7 @@ public partial class MainWindow : Window
         ActivityPage.DataContext = _activity;
         ActivationPage.DataContext = new ActivationViewModel(services);
         SystemInfoPage.DataContext = new SystemInfoViewModel(services);
+        PreferencesCard.DataContext = new PreferencesNotice(services.Preferences, services.Store.Root, services.Log);
         _update = new UpdateViewModel(services);
         UpdateNotice.DataContext = _update;
         SettingsPage.DataContext = new SettingsViewModel(services, _update);
@@ -179,15 +181,8 @@ public partial class MainWindow : Window
         {
             OpenActivity(first.Record!.Id);
             var found = report.WithChanges.Sum(r => r.Findings.InPlace + r.Findings.Other);
-
-            // 1.0 F3 (F3-05 corrective): a GPU change kept for Undo although its switch reads as before is never counted among the changes "still holding the value the run wrote".
-            var kept = Mesura.Core.Setup.InterruptedChanges.Of(report.WithChanges.Select(r => r.Record!));
-            var text = kept.Shape switch
-            {
-                Mesura.Core.Setup.InterruptedShape.LeftForUndoOnly => Loc.Get("Recovery.LeftForUndoOnly"),
-                Mesura.Core.Setup.InterruptedShape.Mixed => Loc.Plural("Recovery.Found", Math.Max(1, found - kept.LeftForUndo)) + "\n" + Loc.Get("Recovery.LeftForUndo"),
-                _ => Loc.Plural("Recovery.Found", found),
-            };
+            var text = string.Join("\n", Mesura.Core.Setup.RecoveryWords.For([.. report.WithChanges.Select(r => r.Record!)], found)
+                .Select(w => w.Count is { } count ? Loc.Plural(w.Key, count) : Loc.Get(w.Key)));
             _activity.Result.Show(Tone.Warn, Loc.Get("Recovery.Title"), text, technical: technical);
         }
         else if (report.Problems.Count > 0)
@@ -339,11 +334,33 @@ public partial class MainWindow : Window
             AccessText.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         }
 
-        StackDock(ActualWidth < StackBelow);
+        FitDock();
     }
 
     /// <summary>
-    /// Below <see cref="StackBelow"/> the page icons no longer share a row with the page's action, so the dock takes two: the pages on top,
+    /// Looks again at whether the page's buttons fit beside the page icons (<see cref="DockLayout.TwoRows"/>): after every layout of the dock, because "Update all" appearing or a longer
+    /// label changes no size this window hears about. It reads sizes the layout has just computed and changes something only when the answer changes.
+    /// </summary>
+    private void FitDock()
+    {
+        var actions = ActionButtons() is { DesiredSize.Width: > 0 } buttons ? buttons.DesiredSize.Width + OneRowActionMargin : 0;
+        StackDock(DockLayout.TwoRows(ActualWidth, ((FrameworkElement)NavStrip.Parent).ActualWidth, NavStrip.DesiredSize.Width, AccessButton.DesiredSize.Width, actions));
+    }
+
+    /// <summary>The buttons of the open page: every DockActions template is a Grid whose second column holds them.</summary>
+    private FrameworkElement? ActionButtons()
+    {
+        if (ActionZone.Content is null || VisualTreeHelper.GetChildrenCount(ActionZone) == 0 || VisualTreeHelper.GetChild(ActionZone, 0) is not { } presenter
+            || VisualTreeHelper.GetChildrenCount(presenter) == 0 || VisualTreeHelper.GetChild(presenter, 0) is not Grid row)
+        {
+            return null;
+        }
+
+        return row.Children.OfType<FrameworkElement>().FirstOrDefault(c => Grid.GetColumn(c) == 1);
+    }
+
+    /// <summary>
+    /// Below <see cref="DockLayout.StackBelow"/>, or where they don't fit, the page icons no longer share a row with the page's action, so the dock takes two: the pages on top,
     /// the action (its summary and the primary button) and the access state under them. Nothing is hidden or moved behind a scroll bar.
     /// </summary>
     private void StackDock(bool stacked)
@@ -380,8 +397,8 @@ public partial class MainWindow : Window
 
     private const double CompactBelow = 1180;
 
-    // The one-row dock needs about 900 DIP at compact size (page icons, the action's summary and button, the access glyph).
-    private const double StackBelow = 940;
+    // The margins ArrangeDock gives the action beside the page icons (10 + 14 + 4).
+    private const double OneRowActionMargin = 28;
 
     private void OpenActivity(string? runId)
     {

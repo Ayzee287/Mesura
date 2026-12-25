@@ -438,6 +438,11 @@
                                 <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0">
                                     <Run Text="NVCleanstall · " Foreground="{StaticResource Text}" /><Run Text="{Binding NvCleanstallState, Mode=OneWay}" />
                                 </TextBlock>
+                                <Button Style="{StaticResource Link}" HorizontalAlignment="Left" Margin="0,2,0,0" FontSize="12" Command="{Binding OpenNvCleanstallPage}"
+                                        Visibility="{Binding NvCleanstallMissing, Converter={StaticResource BoolToVisibility}}"
+                                        AutomationProperties.Name="{l:T Setup.NvCleanstallGet}">
+                                    <TextBlock Text="{l:T Setup.NvCleanstallGet}" />
+                                </Button>
 
                                 <!-- Components -->
                                 <Grid Margin="0,14,0,6">

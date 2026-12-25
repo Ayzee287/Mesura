@@ -91,7 +91,10 @@ public sealed class AppCatalog
                 throw new FormatException($"App id '{app.Id}' appears more than once.");
             }
 
-            var source = app.Source?.ToLowerInvariant() switch
+            // A withdrawn entry (product quality, D-3) is kept for saved profiles, bundles and history, and is never installed: it is a manual entry with no
+            // source named, not listed, and its reason is what an install of it reports.
+            var withdrawn = app.Withdrawn?.Trim() ?? "";
+            var source = withdrawn.Length > 0 ? AppSource.Manual : app.Source?.ToLowerInvariant() switch
             {
                 null or "winget" => AppSource.Winget,
                 "msstore" => AppSource.MsStore,
@@ -104,9 +107,14 @@ public sealed class AppCatalog
                 throw new FormatException($"App '{app.Id}' needs a 'wingetId'.");
             }
 
-            if (source == AppSource.Manual && string.IsNullOrWhiteSpace(app.Url))
+            if (source == AppSource.Manual && withdrawn.Length == 0 && string.IsNullOrWhiteSpace(app.Url))
             {
                 throw new FormatException($"Manual app '{app.Id}' needs a 'url'.");
+            }
+
+            if (withdrawn.Length > 0 && (app.Listed == true || app.Upgrade == true || app.Uninstall == true || !string.IsNullOrWhiteSpace(app.Url)))
+            {
+                throw new FormatException($"Withdrawn app '{app.Id}' can't be listed, updated, removed or given a 'url'.");
             }
 
             var context = app.Context?.ToLowerInvariant() switch
@@ -117,8 +125,9 @@ public sealed class AppCatalog
             };
 
             packages.Add(new AppPackage(app.Id, app.WingetId ?? "", app.Name, app.Category ?? "Other", source,
-                app.Note ?? "", app.Url ?? "", app.Detectable ?? source != AppSource.Manual, app.Listed ?? true, context,
-                app.Detector ?? "", app.Customizes ?? "", app.InstallLocation ?? false, Upgradable: app.Upgrade ?? false, Uninstallable: app.Uninstall ?? false));
+                app.Note ?? "", app.Url ?? "", app.Detectable ?? source != AppSource.Manual, withdrawn.Length == 0 && (app.Listed ?? true), context,
+                app.Detector ?? "", app.Customizes ?? "", app.InstallLocation ?? false, Upgradable: app.Upgrade ?? false, Uninstallable: app.Uninstall ?? false,
+                Withdrawn: withdrawn, ElevationProhibited: app.ElevationProhibited ?? false));
         }
 
         if (packages.FirstOrDefault(p => p.Customizes.Length > 0 && !ids.Contains(p.Customizes)) is { } orphan)
@@ -168,7 +177,8 @@ public sealed class AppCatalog
 
     internal sealed record AppEntry(
         string? Id, string? WingetId, string? Name, string? Category, string? Source, string? Note, string? Url, bool? Detectable,
-        bool? Listed = null, string? Context = null, string? Detector = null, string? Customizes = null, bool? InstallLocation = null, bool? Upgrade = null, bool? Uninstall = null);
+        bool? Listed = null, string? Context = null, string? Detector = null, string? Customizes = null, bool? InstallLocation = null, bool? Upgrade = null, bool? Uninstall = null, string? Withdrawn = null,
+        bool? ElevationProhibited = null);
 
     internal sealed record BundleEntry(string? Id, string? Name, string? Description, List<string>? Apps);
 }

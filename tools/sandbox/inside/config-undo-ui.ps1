@@ -35,7 +35,7 @@ if ((Test-Path $appExe) -and (Test-Path $vs) -and (Test-Path $ds) -and -not (Get
   $v1.autoUpdate = -not [bool]$v1.autoUpdate; $d1.BACKGROUND_COLOR = '#102030'
   ($v1 | ConvertTo-Json -Depth 50) | Set-Content $vs -Encoding utf8; ($d1 | ConvertTo-Json -Depth 50) | Set-Content $ds -Encoding utf8
   $H1v = (Get-FileHash $vs).Hash; $H1d = (Get-FileHash $ds).Hash
-  Remove-Item (Join-Path $env:LOCALAPPDATA 'Mesura\Setup\app-settings.json') -ErrorAction SilentlyContinue
+  Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Mesura\Setup') -Filter 'app-settings*' -ErrorAction SilentlyContinue | Remove-Item   # the file and its last good copy, or the values come back
   $proc = Start-Process $appExe -ArgumentList '--no-elevate' -PassThru
   $dl = (Get-Date).AddSeconds(60); while ($proc.MainWindowHandle -eq 0 -and (Get-Date) -lt $dl) { Start-Sleep -Milliseconds 400; $proc.Refresh() }
   Start-Sleep -Seconds 8

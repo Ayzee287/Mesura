@@ -19,6 +19,9 @@ public sealed class FilterChoice(string value, Func<string> label, Action<string
     /// <summary>What assistive technology reads for this item: its display name, never the type name.</summary>
     public override string ToString() => Label;
 
+    /// <summary>Marks the choice in effect when a page opens, without making it: nothing is saved for the user having looked.</summary>
+    public void Show() => Set(ref _selected, true, nameof(IsSelected));
+
     public bool IsSelected
     {
         get => _selected;
@@ -466,6 +469,14 @@ public sealed class AllSettingsViewModel : Observable, IPageState, IPageBack
     {
         var rows = _state.Rows.Where(r => r.Selected && !r.InDebloat).ToList();
         var ops = rows.Select(r => r.Operation).ToList();
+
+        // Product quality, Phase 2 (MQ-18): nothing chosen can be done without administrator rights: say so instead of running and recording an empty run.
+        if (rows.Count > 0 && rows.All(r => r.NeedsAdmin))
+        {
+            Result.Show(Tone.Warn, Loc.Get(Loc.AdminKey("Optimize.AllNeedAdmin")));
+            return;
+        }
+
         if (RunActions.Conflicts(_services, ops) is { Count: > 0 } conflicts)
         {
             Result.Show(Tone.Danger, Loc.Get("Optimize.Conflict"), string.Join("\n", conflicts));

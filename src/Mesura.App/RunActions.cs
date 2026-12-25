@@ -169,7 +169,7 @@ public static class RunActions
         services.RestoreNote = "";
         services.RestoreTechnical = "";
         var wantsPoint = services.Settings.RestorePointBeforeChanges && services.Reader.IsElevated && ops.Any(o => o.Applicable && o.MachineWide && o.NeedsElevation);
-        var id = SetupRun.NewId(started, "windows-apply");
+        var id = services.Store.NewRunId(started, "windows-apply");
         // Each change is in the run's journal before it is made, so a crash mid-run still leaves it undoable (0.8); the record replaces the journal.
         var journal = new RunJournalFile(services.Store, id, "windows-apply", started);
         var outcomes = await Task.Run(() =>
@@ -220,18 +220,12 @@ public static class RunActions
     /// </summary>
     /// <returns>
     /// The undo run, or <c>null</c> when there was nothing left to put back; then the apps whose settings file changed
-    /// since the run (left as they are) are named.
+    /// since the run (left as they are) are named, and the Windows outcomes say why each setting was left.
     /// </returns>
-    public static async Task<(SetupRun? Run, string? RecordError, IReadOnlyList<string> ChangedSince)> UndoAsync(Services services, SetupRun run)
+    public static async Task<(SetupRun? Run, string? RecordError, IReadOnlyList<string> ChangedSince, IReadOnlyList<WindowsOpOutcome> Windows)> UndoAsync(Services services, SetupRun run)
     {
         using var change = services.BeginChange();
-        var started = DateTimeOffset.UtcNow;
-        var steps = run.WindowsSteps.Where(s => s.Changes.Count > 0).ToList();
-        var config = run.Config.Where(c => c.Written.Count > 0).ToList();
-        var operation = steps.Count > 0 && config.Count > 0 ? "undo" : steps.Count > 0 ? "windows-revert" : "config-restore";
-        var id = SetupRun.NewId(started, operation);
-        var journal = new RunJournalFile(services.Store, id, operation, started);
-        var (windows, restored) = await Task.Run(() =>
+        var (undo, windows, restored) = await Task.Run(() =>
         {
             // 1.0 F0 (F0-03): the undo is one transaction under the machine-wide write lock; when another Mesura change holds it, nothing is put back and the undo can be run again.
             using var lease = SystemWriteLock.Shared.TryAcquire("undo");
@@ -241,27 +235,55 @@ public static class RunActions
             }
 
             services.Reader.Refresh(); // compare against the system as it is now
-            var w = steps.Count > 0 ? services.Windows.Revert(steps, journal) : [];
-            var r = config.Select(c => ConfigCatalog.ById(c.PortId) is { } port
-                    ? ConfigService.RestoreBackups(port, run.Id, c.Written, services.Store, id)
-                    : new ConfigImportOutcome(c.PortId, c.AppName, ConfigImportStatus.Failed, [], [], [], [], "This app has no configuration support in this build."))
-                .ToList();
-            return (w, r);
+            return RunUndo.Run(services.Store, services.Windows, run, () => DateTimeOffset.UtcNow);
         });
 
-        if (windows.All(o => o.Status == WindowsOpStatus.RevertSkipped)
-            && restored.All(o => o.Written.Count == 0 && o.Status is ConfigImportStatus.Unchanged or ConfigImportStatus.ChangedSince))
+        if (undo is null)
         {
             services.Log($"Undo of {run.Id}: nothing to put back."
                 + string.Concat(restored.Where(o => o.Status == ConfigImportStatus.ChangedSince).Select(o => $" {o.AppName}: {o.Detail}")));
-            return (null, null, [.. restored.Where(o => o.Status == ConfigImportStatus.ChangedSince).Select(o => o.AppName)]);
+            foreach (var step in windows)
+            {
+                services.Log($"  {step.OperationId}: {step.Detail}");
+            }
+
+            return (null, null, [.. restored.Where(o => o.Status == ConfigImportStatus.ChangedSince).Select(o => o.AppName)], windows);
         }
 
-        var undo = SetupRun.Create(id, operation, null, SetupRun.Stamp(started), SetupRun.Stamp(DateTimeOffset.UtcNow), [], restored, windows);
         var error = Dialogs.TryRecord(services, undo);
-        services.Log($"Undo of {run.Id}: recorded as {id}.");
-        return (undo, error, []);
+        services.Log(error is null ? $"Undo of {run.Id}: recorded as {undo.Id}." : $"Undo of {run.Id}: made, and its record {undo.Id} couldn't be written: {error}");
+        return (undo, error, [], windows);
     }
+
+    /// <summary>
+    /// What an undo left as it was, by reason (product quality, Phase 2): already back, changed since, no longer on this PC, couldn't be read. Counted per setting.
+    /// An undo outcome from before the reasons existed counts its operation once under the old wording.
+    /// </summary>
+    public static IReadOnlyList<string> LeftLines(IEnumerable<WindowsOpOutcome> outcomes)
+    {
+        var steps = outcomes.ToList();
+        var lines = new List<string>();
+        foreach (var why in new[] { LeftReason.Gone, LeftReason.Unreadable, LeftReason.Changed, LeftReason.AlreadyBack })
+        {
+            var count = steps.Sum(s => s.Left?.Count(l => l.Why == why) ?? 0);
+            if (count > 0)
+            {
+                lines.Add(Loc.Plural($"Undo.Left.{why}", count));
+            }
+        }
+
+        var older = steps.Count(s => s.Left is null && s.Status == WindowsOpStatus.RevertSkipped);
+        if (older > 0)
+        {
+            lines.Add(Loc.Plural("Undo.LeftAsIs", older));
+        }
+
+        return lines;
+    }
+
+    /// <summary>Whether an undo outcome left something the user should know about: anything but "already as before" (or a failure, which says so itself).</summary>
+    private static bool LeftSomething(WindowsOpOutcome step) =>
+        step.Left is { } left ? left.Any(l => l.Why != LeftReason.AlreadyBack) : step.Status == WindowsOpStatus.RevertSkipped;
 
     /// <summary>
     /// Undoes a run (after the page asked) and shows how it went on the page's banner: done, partly done with what is
@@ -273,10 +295,11 @@ public static class RunActions
         SetupRun? undo;
         string? error;
         IReadOnlyList<string> changedSince;
+        IReadOnlyList<WindowsOpOutcome> windows;
         var amdBefore = AmdRecords(services, run);
         try
         {
-            (undo, error, changedSince) = await UndoAsync(services, run);
+            (undo, error, changedSince, windows) = await UndoAsync(services, run);
         }
         catch (WriteBusyException e)
         {
@@ -295,23 +318,23 @@ public static class RunActions
 
         if (undo is null)
         {
-            banner.Show(Tone.Neutral, Loc.Get("Undo.NothingLeft"),
-                string.Join("\n", changedSince.Select(app => Loc.Format("FollowUp.ConfigChangedSince", app))));
+            // Product quality, Phase 2: "everything is already back, or was changed since" only when a reading showed that; a device that isn't here now, or a
+            // setting that couldn't be read, is said as such (and Undo stays offered for it).
+            var notRead = windows.Any(s => s.Left?.Any(l => l.Why is LeftReason.Gone or LeftReason.Unreadable) == true);
+            banner.Show(notRead ? Tone.Warn : Tone.Neutral, Loc.Get(notRead ? "Undo.NothingPutBack" : "Undo.NothingLeft"),
+                string.Join("\n", LeftLines(windows).Concat(changedSince.Select(app => Loc.Format("FollowUp.ConfigChangedSince", app))).Concat(StillInPlace(services, run, null))));
             return null;
         }
 
-        // Settings no longer at the value the run wrote were left as they are: that is a partial undo, said as such.
-        var leftAsIs = undo.WindowsSteps.Count(s => s.Status == WindowsOpStatus.RevertSkipped);
-        var problems = undo.WindowsSteps.Count(s => !s.Ok) + leftAsIs
+        // Settings left as they were for a reason other than "already as before" make a partial undo, said as such, with the reason and the count of settings.
+        var leftAsIs = LeftLines(undo.WindowsSteps);
+        var problems = undo.WindowsSteps.Count(s => !s.Ok) + undo.WindowsSteps.Count(s => s.Ok && LeftSomething(s))
             + undo.Config.Count(c => c.Status is ConfigImportStatus.Failed or ConfigImportStatus.SkippedAppRunning or ConfigImportStatus.ChangedSince);
         // 1.0 F3 (F3-05): an AMD undo the writer didn't confirm says which settings a new reading showed still different or couldn't confirm, from the writer's record, instead of the generic line.
         var gpuLines = AmdUndoLines(services, run, undo, amdBefore);
-        var generic = gpuLines.Keys.Select(step => Loc.Format("FollowUp.StepFailed", StepName(services, step))).ToHashSet(StringComparer.Ordinal);
+        var generic = gpuLines.Keys.Select(step => WindowsProblem(services, undo, step)).ToHashSet(StringComparer.Ordinal);
         var lines = FollowUps(services, undo).Select(f => f.Text).Where(t => !generic.Contains(t)).Concat(gpuLines.Values.SelectMany(l => l)).ToList();
-        if (leftAsIs > 0)
-        {
-            lines.Insert(0, Loc.Plural("Undo.LeftAsIs", leftAsIs));
-        }
+        lines.InsertRange(0, StillInPlace(services, run, undo).Concat(leftAsIs));
 
         // 1.0 F2 (F2-02, policy 11 §6): the window undoes NVIDIA's variable-refresh set as a whole; when only one half could go back, what is left is said.
         foreach (var step in undo.WindowsSteps)
@@ -330,11 +353,42 @@ public static class RunActions
             lines.Add(Loc.Get("Undo.PendingRestartWithdrawn"));
         }
 
-        banner.Show(problems == 0 ? Tone.Ok : Tone.Warn, problems == 0 ? Loc.Get("Undo.Done") : Loc.Get("Undo.Partial"),
+        // "The previous values are back" is said only when a reading confirmed all of them and nothing of the run is left elsewhere (UndoSummary, 2026-12-25).
+        var (tone, title) = (problems > 0 ? UndoVerdict.Partial : RunUndo.Summary(services.Store, run, undo).Verdict) switch
+        {
+            UndoVerdict.Done => (Tone.Ok, "Undo.Done"),
+            UndoVerdict.AfterRestart => (Tone.Info, "Undo.DoneAfterRestart"),
+            UndoVerdict.OtherEntries => (Tone.Warn, "Undo.DoneThisEntry"),
+            _ => (Tone.Warn, "Undo.Partial"),
+        };
+        banner.Show(tone, Loc.Get(title),
             string.Join("\n", lines.Append(error ?? "").Where(t => t.Length > 0)),
             details: () => openActivity(undo.Id), technical: TechnicalLines(undo));
         return undo;
     }
+
+    /// <summary>What an undo of this run can't have put back, in the user's words: changes that are in other entries of the same run, and settings the run has no earlier value for.</summary>
+    internal static IEnumerable<string> StillInPlace(Services services, SetupRun run, SetupRun? undo)
+    {
+        var summary = RunUndo.Summary(services.Store, run, undo);
+        if (RunUndo.Unrecorded(services.Store, run))
+        {
+            yield return Loc.Get("Undo.Unrecorded");
+        }
+
+        if (summary.OtherEntries > 0)
+        {
+            yield return Loc.Plural("Undo.OtherEntries", summary.OtherEntries);
+        }
+
+        if (summary.NoPreviousValue.Count > 0)
+        {
+            yield return NoPreviousValue(services, summary.NoPreviousValue);
+        }
+    }
+
+    internal static string NoPreviousValue(Services services, IReadOnlyList<WindowsOpOutcome> steps) =>
+        Loc.Plural("Undo.NoPreviousValue", steps.Count, Names([.. steps.Select(s => StepName(services, s))]));
 
     /// <summary>The AMD writer records a run's GPU changes name, as their files read now (before an undo), by id; NVIDIA changes and unreadable files are left out.</summary>
     private static Dictionary<string, string?> AmdRecords(Services services, SetupRun run)
@@ -434,7 +488,7 @@ public static class RunActions
     {
         using var change = apply ? services.BeginChange() : null;
         var started = DateTimeOffset.UtcNow;
-        var id = SetupRun.NewId(started, "config-import");
+        var id = services.Store.NewRunId(started, "config-import");
         var outcomes = await Task.Run(() => ConfigService.Import(bundle, ports, apply ? services.Store : null, apply ? id : null));
         if (!apply)
         {
@@ -500,6 +554,8 @@ public static class RunActions
         StepState.Skipped => "n/a",
         StepState.Failed => "failed",
         StepState.Waiting => "waiting",
+        StepState.Partial => "partial",
+        StepState.Stopped => "stopped",
         _ => "neutral",
     };
 
@@ -543,6 +599,18 @@ public static class RunActions
                 case InstallStatus.SucceededRebootRequired:
                     items.Add((Tone.Info, Loc.Format(updating ? "FollowUp.RestartToFinishUpdate" : removing ? "FollowUp.RestartToFinishUninstall" : "FollowUp.RestartToFinish", name)));
                     break;
+                case InstallStatus.Blocked:
+                    // D-106: not started here on purpose (the installer refuses the administrator token every program gets here); the user installs it by hand.
+                    items.Add((Tone.Warn, Loc.Format("Apps.ElevatedEverywhere", name)));
+                    break;
+                case InstallStatus.Manual:
+                    // S-09: a run that leaves an app to install by hand waits on the user, so the list says which.
+                    items.Add((Tone.Info, Loc.Format("Profiles.ByHand", name)));
+                    break;
+                case InstallStatus.NotConfirmed:
+                    // Product quality, Phase 1 (MQ-05): winget's exit code alone is not an install.
+                    items.Add((Tone.Warn, Loc.Format(updating ? "FollowUp.UpdateNotConfirmed" : removing ? "FollowUp.UninstallNotConfirmed" : "FollowUp.InstallNotConfirmed", name)));
+                    break;
             }
         }
 
@@ -551,10 +619,10 @@ public static class RunActions
             switch (config.Status)
             {
                 case ConfigImportStatus.SkippedAppRunning:
-                    items.Add((Tone.Warn, Loc.Format("FollowUp.AppRunning", config.AppName)));
+                    items.Add((Tone.Warn, Loc.Format(ConfigWords.FollowUp(run, config)!, config.AppName)));
                     break;
                 case ConfigImportStatus.Failed:
-                    items.Add((Tone.Danger, Loc.Format("FollowUp.ConfigFailed", config.AppName)));
+                    items.Add((Tone.Danger, Loc.Format(ConfigWords.FollowUp(run, config)!, config.AppName)));
                     break;
                 case ConfigImportStatus.ChangedSince:
                     items.Add((Tone.Info, Loc.Format("FollowUp.ConfigChangedSince", config.AppName)));
@@ -580,7 +648,7 @@ public static class RunActions
 
         foreach (var step in run.WindowsSteps.Where(w => w.Status is WindowsOpStatus.Failed or WindowsOpStatus.Blocked or WindowsOpStatus.Unknown))
         {
-            items.Add((Tone.Danger, Loc.Format($"FollowUp.Step{step.Status}", StepName(services, step))));
+            items.Add((Tone.Danger, WindowsProblem(services, run, step)));
         }
 
         foreach (var step in run.SetupSteps)
@@ -593,7 +661,18 @@ public static class RunActions
                 case StepState.Waiting or StepState.Pending:
                     items.Add((Tone.Warn, Loc.Format("FollowUp.SetupUnfinished", SetupStepName(step.Kind))));
                     break;
+                case StepState.Stopped:
+                    items.Add((Tone.Neutral, Loc.Format("FollowUp.SetupStopped", SetupStepName(step.Kind))));
+                    break;
+                case StepState.Partial:
+                    items.Add((Tone.Warn, Loc.Format("FollowUp.SetupStepPartial", SetupStepName(step.Kind))));
+                    break;
             }
+        }
+
+        if (run.Stopped == true)
+        {
+            items.Add((Tone.Warn, Loc.Get("FollowUp.RunStopped")));
         }
 
         var applied = run.WindowsSteps.Where(w => w.Status is WindowsOpStatus.Applied or WindowsOpStatus.Reverted).ToList();
@@ -609,6 +688,40 @@ public static class RunActions
         return items;
     }
 
+    /// <summary>Whether a run is an undo (its Windows steps put settings back rather than change them).</summary>
+    public static bool IsUndo(SetupRun run) => run.Operation is "undo" or "windows-revert";
+
+    /// <summary>
+    /// A failed, blocked or unconfirmed Windows step in the user's language (product quality, Phase 1, MQ-06/MQ-07): an undo says what wasn't put back; an apply
+    /// says why it wasn't applied when the record knows (<see cref="WindowsOpOutcome.Failure"/>), and that changes it couldn't put back stay for Undo.
+    /// </summary>
+    public static string WindowsProblem(Services services, SetupRun run, WindowsOpOutcome step)
+    {
+        var name = StepName(services, step);
+        if (IsUndo(run))
+        {
+            return step.Status switch
+            {
+                WindowsOpStatus.Failed => Loc.Format("FollowUp.UndoStepFailed", name),
+                WindowsOpStatus.Unknown => Loc.Format("FollowUp.UndoStepUnknown", name),
+                _ => Loc.Format($"FollowUp.Step{step.Status}", name),
+            };
+        }
+
+        if (step.Status != WindowsOpStatus.Failed)
+        {
+            return Loc.Format($"FollowUp.Step{step.Status}", name);
+        }
+
+        if (step.Changes.Count > 0)
+        {
+            return Loc.Plural("FollowUp.StepFailedStuck", step.Changes.Count, name);
+        }
+
+        var key = $"FollowUp.StepFailed.{step.Failure}";
+        return step.Failure is { Length: > 0 } && Loc.Get(key) != key ? Loc.Format(key, name) : Loc.Format("FollowUp.StepFailed", name);
+    }
+
     /// <summary>
     /// The raw messages behind a run's problems (winget, file and Windows errors, in English), one line each, for the
     /// "Technical details" disclosure; empty when nothing failed.
@@ -617,12 +730,12 @@ public static class RunActions
     {
         ArgumentNullException.ThrowIfNull(run);
         var lines = new List<string>();
-        lines.AddRange(run.Apps.Where(a => a.Status is InstallStatus.Failed or InstallStatus.WingetUnavailable or InstallStatus.Cancelled && a.Detail.Length > 0)
+        lines.AddRange(run.Apps.Where(a => a.Status is InstallStatus.Failed or InstallStatus.WingetUnavailable or InstallStatus.Cancelled or InstallStatus.NotConfirmed or InstallStatus.Blocked && a.Detail.Length > 0)
             .Select(a => $"{a.AppId}: {a.Detail}"));
-        lines.AddRange(run.Config.Where(c => c.Status is ConfigImportStatus.Failed or ConfigImportStatus.ChangedSince && c.Detail.Length > 0)
+        lines.AddRange(run.Config.Where(c => (c.Status is ConfigImportStatus.Failed or ConfigImportStatus.ChangedSince || c.NotConfirmed) && c.Detail.Length > 0)
             .Select(c => $"{c.PortId}: {c.Detail}"));
         lines.AddRange(run.WindowsSteps.Where(w => !w.Ok || w.Status == WindowsOpStatus.RevertSkipped).Select(w => $"{w.OperationId}: {w.Status} — {w.Detail}"));
-        lines.AddRange(run.SetupSteps.Where(s => s.State == StepState.Failed && s.Detail.Length > 0).Select(s => $"{s.Kind}: {s.Detail}"));
+        lines.AddRange(run.SetupSteps.Where(s => s.State is StepState.Failed or StepState.Partial && s.Detail.Length > 0).Select(s => $"{s.Kind}: {s.Detail}"));
         return string.Join("\n", lines);
     }
 
@@ -639,6 +752,12 @@ public static class RunActions
     /// </summary>
     public static string WingetReason(string detail)
     {
+        // Product quality MQ-03: refused before starting because the installer would get an administrator token here; says why, not only the code.
+        if ((detail ?? "").Contains(AppInstallService.ElevatedEverywhere, StringComparison.Ordinal))
+        {
+            return Loc.Get("Winget.ElevatedEverywhere");
+        }
+
         var match = System.Text.RegularExpressions.Regex.Match(detail ?? "", @"0x(8A15[0-9A-F]{4})", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         if (match.Success)
         {
@@ -648,6 +767,20 @@ public static class RunActions
             {
                 return text;
             }
+        }
+
+        // Product quality Phase 1 (MQ-09): a download that failed on the web says so (an HTTP status from the installer's address, or no connection); the hex code stays in
+        // the technical details.
+        var http = System.Text.RegularExpressions.Regex.Match(detail ?? "", @"0x8019([0-9A-F]{4})", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (http.Success)
+        {
+            var status = int.Parse(http.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+            return status is 404 or 410 ? Loc.Get("Winget.Http404") : Loc.Format("Winget.Http", status.ToString(CultureInfo.InvariantCulture));
+        }
+
+        if (System.Text.RegularExpressions.Regex.IsMatch(detail ?? "", @"0x80072EE7|0x80072EFD", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+        {
+            return Loc.Get("Winget.8A150107");
         }
 
         return Loc.Get("Winget.Other");
@@ -690,13 +823,12 @@ public static class RunActions
     }
 
     /// <summary>One line for an app's settings in a run: what changed (by name), what waits, or what went wrong.</summary>
-    public static string ConfigLine(ConfigImportOutcome c)
+    public static string ConfigLine(SetupRun run, ConfigImportOutcome c)
     {
         ArgumentNullException.ThrowIfNull(c);
         return c switch
         {
-            { Status: ConfigImportStatus.Failed } => $"{c.AppName} · {Loc.Get("Activity.ConfigFailed")}",
-            { Status: ConfigImportStatus.SkippedAppRunning } => $"{c.AppName} · {Loc.Get("Activity.ConfigRunning")}",
+            { Status: ConfigImportStatus.Failed or ConfigImportStatus.SkippedAppRunning } => $"{c.AppName} · {Loc.Get(ConfigWords.Line(run, c))}",
             { Status: ConfigImportStatus.ChangedSince, Written.Count: > 0 } => $"{c.AppName} · {Loc.Get("Activity.ConfigPartlyRestored")}",
             { Status: ConfigImportStatus.ChangedSince } => $"{c.AppName} · {Loc.Get("Activity.ConfigChangedSince")}",
             { Status: ConfigImportStatus.Unchanged, DestinationMissing.Count: > 0 } => $"{c.AppName} · {Loc.Get("Activity.ConfigNotYet")}",

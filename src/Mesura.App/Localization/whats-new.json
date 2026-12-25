@@ -1,6 +1,30 @@
 {
   // "What's new" for the running version, written by hand for each release in both languages and keyed by major.minor (0.7.1 shows the 0.7 notes).
   // Read by ReleaseNotes (Core). Keep each note to one sentence a user would say aloud.
+  "1.1": {
+    "en": [
+      "Restoring a PC setup on another PC never removes an app on its own: it lists the apps you removed on the first PC, and only the ones you tick go.",
+      "Results are shown as they were: an install Mesura couldn't confirm says \"not confirmed\", a failed Windows setting says why, and a setup you stopped and discarded says \"Stopped by you\".",
+      "An app's settings are called applied only when Mesura confirmed them: if the app started meanwhile, the result is \"not confirmed\". Vencord's settings wait for every Discord to close.",
+      "Undo says why it left a setting alone, and Activity marks the runs that a later undo already put back.",
+      "Apps left for you to install end a run as \"Waiting on you\", and Mesura says before it starts when Spotify's installer can't work on this PC.",
+      "The Preview channel offers finished releases too, and says which channel an offered version comes from.",
+      "A message about a failed update stays until you act on it.",
+      "A setup keeps the values from before it, however often it is stopped and continued, and Undo says they are back only when Mesura has read them again.",
+      "Mesura's own preferences are no longer replaced by its defaults when their file can't be read: a notice says so and what can be done."
+    ],
+    "ru": [
+      "Восстановление копии ПК на другом компьютере само не удаляет приложения: Mesura показывает, что вы удалили на первом ПК, и удаляет только отмеченное.",
+      "Результаты показываются такими, какие они есть: установка, которую Mesura не смогла подтвердить, помечается «не подтверждено», у неудавшейся настройки Windows указана причина, а настройка ПК, которую вы остановили и не стали продолжать, помечается «Остановлено вами».",
+      "Настройки приложения считаются применёнными, только если Mesura это подтвердила: если приложение запустилось в это время, результат «не подтверждён». Настройки Vencord ждут, пока закроются все версии Discord.",
+      "Отмена объясняет, почему настройка оставлена как есть, а в «Журнале» отмечено, какие запуски уже отменены.",
+      "Запуск, после которого приложение осталось установить вручную, завершается как «Ждёт вас», а если установщик Spotify на этом ПК работать не может, Mesura говорит об этом до начала.",
+      "Канал Preview предлагает и готовые выпуски и показывает, из какого канала предложенная версия.",
+      "Сообщение о неудачном обновлении остаётся, пока вы на него не отреагируете.",
+      "Настройка ПК сохраняет значения, которые были до неё, сколько бы раз её ни останавливали и ни продолжали, а отмена сообщает об их возврате, только когда Mesura прочитала их заново.",
+      "Собственные настройки Mesura больше не заменяются стандартными, если их файл не удалось прочитать: об этом говорит уведомление, и в нём сказано, что можно сделать."
+    ]
+  },
   "1.0": {
     "en": [
       "A new Graphics page brings together your graphics cards, displays and variable refresh rate, and lists the graphics settings Mesura knows with whether each can be applied in this version.",

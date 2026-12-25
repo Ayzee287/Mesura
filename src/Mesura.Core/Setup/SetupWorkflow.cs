@@ -47,6 +47,15 @@ public enum StepState
     Skipped,
 
     Failed,
+
+    /// <summary>
+    /// Product quality, Phase 1 (D-5): the user stopped (discarded) the setup before this step ran or finished, so it was not done. Never a success: a setup with
+    /// such a step reads "Stopped by you", and what the steps before it did stays in the record.
+    /// </summary>
+    Stopped,
+
+    /// <summary>Product quality, Phase 1: the step ran and some of its items were done while others failed, weren't confirmed or wait on the user (its detail counts them).</summary>
+    Partial,
 }
 
 /// <summary>One step of a setup: its kind, the items it covers (app, runtime or operation ids), and where it stands.</summary>
@@ -54,7 +63,7 @@ public enum StepState
 public sealed record SetupStep(StepKind Kind, IReadOnlyList<string> Items, StepState State = StepState.Pending, string Detail = "", string? Value = null)
 {
     [JsonIgnore]
-    public bool Finished => State is StepState.Done or StepState.Skipped or StepState.Failed;
+    public bool Finished => State is StepState.Done or StepState.Skipped or StepState.Failed or StepState.Stopped or StepState.Partial;
 }
 
 /// <summary>

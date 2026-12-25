@@ -64,16 +64,31 @@ public sealed partial class SetupStore
 #pragma warning restore RS0030
     }
 
+    /// <summary>The text of one run's journal, or <c>null</c> when there is none.</summary>
+    /// <exception cref="IOException">It is there and can't be read now.</exception>
+    public string? ReadJournal(string runId)
+    {
+        try
+        {
+            return File.ReadAllText(Path.Combine(HistoryFolder, PlainName(runId), RunJournal.FileName));
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>Whether a run's journal is still there.</summary>
     public bool HasJournal(string runId) => File.Exists(Path.Combine(HistoryFolder, PlainName(runId), RunJournal.FileName));
 
     /// <summary>
     /// Replaces a file whole without ever leaving half of it: the bytes go to a temporary file beside it, which is flushed to the disk and then
-    /// moved over the old file. A failure leaves the old file as it was and removes the temporary one.
+    /// moved over the old file. A failure leaves the old file as it was and removes the temporary one. Without
+    /// <paramref name="replace"/> a file that is already there stays and this throws an <see cref="IOException"/>; the temporary file is then this call's own, because others may be writing the same name.
     /// </summary>
-    private static void WriteDurably(string path, byte[] content)
+    private static void WriteDurably(string path, byte[] content, bool replace = true)
     {
-        var temp = path + TempSuffix;
+        var temp = replace ? path + TempSuffix : $"{path}.{Guid.NewGuid():N}{TempSuffix}";
 #pragma warning disable RS0030 // The setup component's one file writer: its own history and progress files (class remarks).
         try
         {
@@ -83,7 +98,7 @@ public sealed partial class SetupStore
                 stream.Flush(flushToDisk: true);
             }
 
-            File.Move(temp, path, overwrite: true);
+            File.Move(temp, path, overwrite: replace);
         }
         catch
         {

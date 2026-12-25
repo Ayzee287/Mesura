@@ -1,5 +1,6 @@
 ﻿using System.Text;
 using System.Text.RegularExpressions;
+using Mesura.Core.Setup;
 using Mesura.Core.Support;
 
 namespace Mesura.Setup.Windows;
@@ -51,45 +52,122 @@ public sealed partial class SetupStore
     public string ReplaceAppConfig(string path, string text, string runId, string backupName)
     {
         ArgumentNullException.ThrowIfNull(text);
-        return ReplaceAppConfig(path, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(text), runId, backupName);
+        return ReplaceAppConfig(path, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(text), runId, backupName, expected: null);
     }
 
     /// <summary>
     /// Replaces an application's config file with exactly these bytes (a backup put back as it was, BOM and line
     /// endings included), after copying the current file into the run's backup folder, as the text overload does.
     /// </summary>
+    /// <param name="expected">
+    /// What the caller read from the file (or wrote to it) and bases this replacement on; <c>null</c> to replace whatever is there. A file that holds something else by now was saved by
+    /// its app or the user meanwhile and is left as it is.
+    /// </param>
+    /// <param name="keepEarlier">
+    /// A run's copy of a file is what its undo puts back, so one that is there already and holds something else is never replaced: the file then stays as it is and this throws. Only a copy no undo
+    /// uses (of what Mesura itself wrote a moment ago) may be replaced: <c>false</c>.
+    /// </param>
     /// <returns>The full path of the backup copy.</returns>
-    public string ReplaceAppConfig(string path, byte[] content, string runId, string backupName)
+    /// <exception cref="IOException">The file couldn't be replaced, or no longer holds <paramref name="expected"/>, or the run already keeps another copy under that name.</exception>
+    public string ReplaceAppConfig(string path, byte[] content, string runId, string backupName, byte[]? expected, bool keepEarlier = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(content);
 
         var backupFolder = RunFolder(runId, "backups");
         var backup = Path.Combine(backupFolder, PlainName(backupName));
-        var temp = path + TempSuffix;
 
-#pragma warning disable RS0030 // The setup component's one file writer: a config the user chose to import (class remarks).
-        File.Copy(path, backup, overwrite: true);
+        var found = File.ReadAllBytes(path);
+        if (expected is not null && !found.AsSpan().SequenceEqual(expected))
+        {
+            throw new IOException("the file was changed by something else meanwhile, so it was left as it is");
+        }
+
+        // On the disk before the app's file is touched, whole or not at all: a power cut right after the write must never leave a new file beside an empty or half a backup.
+        if (!keepEarlier)
+        {
+            WriteDurably(backup, found);
+        }
+        else if (!File.Exists(backup))
+        {
+            WriteDurably(backup, found, replace: false);
+        }
+        else if (!File.ReadAllBytes(backup).AsSpan().SequenceEqual(found))
+        {
+            throw new IOException("this run already keeps an earlier copy of the file, which its undo needs, so the file was left as it is");
+        }
+
+        WriteDurably(path, content); // whole or not at all, also when the power goes: the original is replaced only by a file that is already on the disk
+        return backup;
+    }
+
+    /// <summary>
+    /// Removes the new file a write that died left beside an application's config file (<see cref="ReplaceAppConfig(string, string, string, string)"/> makes it and moves it into place). The app's
+    /// file itself is never touched, and one that can't be removed stays: nothing depends on it.
+    /// </summary>
+    public static void RemoveUnfinishedAppConfig(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
         try
         {
-            File.WriteAllBytes(temp, content);
-            File.Move(temp, path, overwrite: true);
+#pragma warning disable RS0030 // The setup component's one file writer: its own temporary file (class remarks).
+            File.Delete(path + TempSuffix);
+#pragma warning restore RS0030
         }
-        catch
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            // The original is untouched (the move is the only step that replaces it): do not leave the half-written copy beside the app's file.
-            try
-            {
-                File.Delete(temp);
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-            }
+        }
+    }
 
-            throw;
+    /// <summary>
+    /// The id for a run that starts now: <see cref="SetupRun.NewId"/>, or the next free second when a run of the same kind in this one already has its folder. Sharing it would write over that
+    /// run's record and backups, and it could never be undone. The record's own start time stays the real one.
+    /// <para>Two processes that ask in the same instant, before either has a folder, don't get the same id either: an id is claimed with a named kernel object, which this process keeps until it
+    /// ends. By then the run has its folder, or it left nothing that could be written over. Nothing is written to the disk for a claim.</para>
+    /// </summary>
+    public string NewRunId(DateTimeOffset startedUtc, string operation)
+    {
+#pragma warning disable RS0030 // The one production caller: everything else asks the store, which knows the runs that are there.
+        for (var at = startedUtc; ; at = at.AddSeconds(1))
+        {
+            var id = SetupRun.NewId(at, operation);
+            // Claimed first, then looked for: a process that let its claim go has its folder by then.
+            if (Claim(id) && !HistoryFolders.Any(h => Directory.Exists(Path.Combine(h, PlainName(id)))))
+            {
+                return id;
+            }
         }
 #pragma warning restore RS0030
-        return backup;
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentBag<EventWaitHandle> ClaimedIds = [];
+
+    /// <summary>Whether this call is the first on this PC to ask for this run id in this history folder.</summary>
+    private bool Claim(string id)
+    {
+        var folder = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(HistoryFolder.ToUpperInvariant())))[..32];
+        try
+        {
+            var claim = new EventWaitHandle(false, EventResetMode.ManualReset, $@"Global\Mesura.Run.{folder}.{id}", out var first);
+            if (first)
+            {
+                ClaimedIds.Add(claim);
+            }
+            else
+            {
+                claim.Dispose();
+            }
+
+            return first;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false; // it is there, held by a Mesura with other rights (one running as administrator)
+        }
+        catch (Exception e) when (e is IOException or WaitHandleCannotBeOpenedException)
+        {
+            return true; // Windows can't keep a claim now: the folder alone decides, as for two runs of one process after the other
+        }
     }
 
     /// <summary>
@@ -97,14 +175,42 @@ public sealed partial class SetupStore
     /// one, so a power cut leaves the old record or the new one, never half of one (a setup rewrites its record after every step). The record now holds
     /// what the run's journal held, so the journal is removed after it.
     /// </summary>
+    /// <param name="keepJournal">For a record that is only rewritten and holds nothing of a journal that may be there (one of a sitting that died and wasn't recovered yet): the journal stays.</param>
     /// <returns>The full path written.</returns>
-    public string WriteRunRecord(string runId, string json)
+    public string WriteRunRecord(string runId, string json, bool keepJournal = false)
     {
         ArgumentNullException.ThrowIfNull(json);
         var path = Path.Combine(RunFolder(runId), "run.json");
         WriteDurably(path, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(json));
-        DeleteJournal(runId);
+        if (!keepJournal)
+        {
+            DeleteJournal(runId);
+        }
+
         return path;
+    }
+
+    /// <summary>The recorded runs that can be read, newest first; Activity names an unreadable record itself.</summary>
+    /// <param name="newest">Only so many of the newest records; all of them by default.</param>
+    public IReadOnlyList<SetupRun> ReadRuns(int? newest = null)
+    {
+        var runs = new List<SetupRun>();
+        foreach (var id in ListRuns().Take(newest ?? int.MaxValue))
+        {
+            try
+            {
+                if (ReadRunRecord(id) is { } json)
+                {
+                    runs.Add(SetupRun.FromJson(json));
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException or System.Text.Json.JsonException or ArgumentException)
+            {
+                // skipped: it says nothing either way
+            }
+        }
+
+        return runs;
     }
 
     /// <summary>
@@ -134,27 +240,73 @@ public sealed partial class SetupStore
     /// <summary>The exact bytes of a config file a run backed up, or <c>null</c> when the run or the backup isn't there.</summary>
     public byte[]? ReadBackupBytes(string runId, string backupName) => BackupPath(runId, backupName) is { } path ? File.ReadAllBytes(path) : null;
 
-    private string? BackupPath(string runId, string backupName) =>
-        HistoryFolders.Select(h => Path.Combine(h, PlainName(runId), "backups", PlainName(backupName))).FirstOrDefault(File.Exists);
-
-    /// <summary>Mesura's own app preferences (language, start-up), or <c>null</c> before they are first saved.</summary>
-    public string? ReadAppSettings()
+    /// <summary>A run's backup. A record rebuilt from an interrupted run (<see cref="RunJournal.RecoveredId"/>) names the backups that run made, which stay in its own folder.</summary>
+    private string? BackupPath(string runId, string backupName)
     {
-        var path = Path.Combine(Root, AppSettingsFile);
-        return File.Exists(path) ? File.ReadAllText(path) : null;
+        string? In(string run) => HistoryFolders.Select(h => Path.Combine(h, PlainName(run), "backups", PlainName(backupName))).FirstOrDefault(File.Exists);
+        return In(runId) ?? (RunJournal.RecoveredFrom(runId) is { } from ? In(from) : null);
     }
 
-    /// <summary>Writes Mesura's own app preferences, <c>app-settings.json</c> under the root, replacing them whole.</summary>
-    public void WriteAppSettings(string json)
+    /// <summary>Mesura's own app preferences (language, start-up) as they are on the disk, or <c>null</c> when there is no such file, and only then.</summary>
+    /// <exception cref="IOException">It is there and can't be read now.</exception>
+    /// <exception cref="UnauthorizedAccessException">The same: Windows refuses access.</exception>
+    public byte[]? ReadAppSettings() => ReadIfThere(Path.Combine(Root, AppSettingsFile));
+
+    /// <summary>The copy of the preferences as they last read or saved whole (<c>app-settings.last-good.json</c>), or <c>null</c> when there is none.</summary>
+    public byte[]? ReadAppSettingsCopy() => ReadIfThere(Path.Combine(Root, AppSettingsCopyFile));
+
+    /// <summary>"No file" is what opening it says. <see cref="File.Exists(string)"/> also answers no for a file whose folder can't be read, and that one is there.</summary>
+    private static byte[]? ReadIfThere(string path)
+    {
+        try
+        {
+            return File.ReadAllBytes(path);
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Keeps a preferences file that couldn't be read whole, byte for byte, under a name of its own (<c>app-settings.unreadable-&lt;time&gt;.json</c>), and reads the copy back. Never written over an
+    /// earlier one.
+    /// </summary>
+    /// <returns>The full path of the copy.</returns>
+    /// <exception cref="IOException">It couldn't be kept: the caller doesn't replace the file.</exception>
+    public string KeepUnreadableAppSettings(byte[] content, DateTimeOffset now) => KeepBeside(Path.Combine(Root, AppSettingsFile), content, now);
+
+    /// <summary>The same for the copy (<c>app-settings.last-good.unreadable-&lt;time&gt;.json</c>).</summary>
+    public string KeepUnreadableAppSettingsCopy(byte[] content, DateTimeOffset now) => KeepBeside(Path.Combine(Root, AppSettingsCopyFile), content, now);
+
+    private static string KeepBeside(string path, byte[] content, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        var kept = Directory.GetFiles(Path.GetDirectoryName(path)!, $"{Path.GetFileNameWithoutExtension(path)}.unreadable-*{Path.GetExtension(path)}");
+        if (kept.FirstOrDefault(k => File.ReadAllBytes(k).AsSpan().SequenceEqual(content)) is { } same)
+        {
+            return same; // kept by an earlier try that got no further
+        }
+
+        var name = $"{Path.GetFileNameWithoutExtension(path)}.unreadable-{now.UtcDateTime.ToString("yyyyMMdd'T'HHmmssfff'Z'", System.Globalization.CultureInfo.InvariantCulture)}{Path.GetExtension(path)}";
+        var copy = Path.Combine(Path.GetDirectoryName(path)!, name);
+        WriteDurably(copy, content, replace: false);
+        return File.ReadAllBytes(copy).AsSpan().SequenceEqual(content) ? copy : throw new IOException($"The copy {name} doesn't read back as it was written.");
+    }
+
+    /// <summary>Writes the copy <see cref="ReadAppSettingsCopy"/> reads.</summary>
+    public void WriteAppSettingsCopy(string json) => WriteWhole(AppSettingsCopyFile, json);
+
+    /// <summary>Writes Mesura's own app preferences, <c>app-settings.json</c> under the root, replacing them whole or, when anything fails, not at all.</summary>
+    public void WriteAppSettings(string json) => WriteWhole(AppSettingsFile, json);
+
+    private void WriteWhole(string name, string json)
     {
         ArgumentNullException.ThrowIfNull(json);
-        var path = Path.Combine(Root, AppSettingsFile);
-        var temp = path + TempSuffix;
 #pragma warning disable RS0030 // The setup component's one file writer: Mesura's own preferences (class remarks).
         Directory.CreateDirectory(Root);
-        File.WriteAllBytes(temp, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(json));
-        File.Move(temp, path, overwrite: true);
 #pragma warning restore RS0030
+        WriteDurably(Path.Combine(Root, name), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(json));
     }
 
     /// <summary>The firmware readings of the last two different visits to the BIOS &amp; Firmware page (<c>firmware-history.json</c> under the root), or <c>null</c> before the first.</summary>
@@ -181,6 +333,8 @@ public sealed partial class SetupStore
 
     private const string AppSettingsFile = "app-settings.json";
 
+    private const string AppSettingsCopyFile = "app-settings.last-good.json";
+
     private const string PendingSetupFile = "pending-setup.json";
 
     /// <summary>The unfinished setup (<c>pending-setup.json</c> under the root), or <c>null</c> when there is none.</summary>
@@ -199,6 +353,14 @@ public sealed partial class SetupStore
         Directory.CreateDirectory(Root);
 #pragma warning restore RS0030
         WriteDurably(path, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(json));
+    }
+
+    /// <summary>Keeps an unfinished setup this build can't read under a name of its own before a new one takes its place, as <see cref="KeepUnreadableAppSettings"/> does.</summary>
+    /// <exception cref="IOException">It can't be kept: the caller doesn't replace it.</exception>
+    public string? KeepUnreadablePendingSetup(DateTimeOffset now)
+    {
+        var path = Path.Combine(Root, PendingSetupFile);
+        return ReadIfThere(path) is { } content ? KeepBeside(path, content, now) : null;
     }
 
     /// <summary>Removes the unfinished-setup record once every step is finished, or when the user discards the rest.</summary>

@@ -13,7 +13,17 @@
   // and then checked: Notepad++ and VLC (MSI: unelevated they fail with installer code 1603, elevated they work) and OBS Studio. Left out: Firefox (winget reports
   // "successfully uninstalled" and the app stays, elevated or not), 7-Zip, VS Code and Git (not run: they are installed here and are not Mesura's to remove).
   // Left out on purpose: Brave, Chrome, Discord, Spotify, Telegram, AyuGram, Steam, Medal (they update themselves or install through a stub), Reg Organizer (not checked) and the portable NVIDIA tools.
+  // "elevationProhibited": true (product quality MQ-03) marks a package whose winget manifest says "ElevationRequirement: elevationProhibited" (Spotify, read on
+  // 2026-10-23 and again in the 2026-12-15 audit): where the user's own programs run with an administrator token (UAC off, or the built-in Administrator unfiltered)
+  // winget refuses it (0x8A150056), so Mesura says so before starting instead of running it to fail.
   // "customizes" names the app a package modifies: Vencord is offered on Discord's card, not as an app of its own (D031).
+  // "withdrawn" (product quality, D-3, 2026-12-17) keeps an entry for saved profiles, bundles and history while Mesura installs nothing for it: it is a manual
+  // entry with no source named, never listed, and the reason is what an install of it reports. Medal: its only winget package (4.2309.0) points at
+  // cdn.medal.tv, which answers 404; no replacement package id or download is named (owner). NVCleanstall: winget's 1.19.0 package points at
+  // closest-dl.techpowerup.com, which answers 404; TechPowerUp's own download page offers 1.19.0 with the same SHA-256 (9DD36EF9...), but only through
+  // a form and a choice of download server, so it is a manual entry pointing at that page (checked 2026-12-17).
+  // Vencord (owner, 2026-12-23): winget's package became a portable one (1.5.2, 2026-11-26), so winget copies the installer and never runs it, and Discord stays
+  // unpatched; it is a manual entry pointing at Vencord's own download page (answered 200 on 2026-12-23), still listed and still read by its detector.
   // Schema 2 marks a catalog with these fields: a build before it refuses this file rather than misread it, and this
   // build sets aside an edited copy of schema 1 and uses its built-in catalog instead (it says so).
   "kind": "Mesura.AppCatalog",
@@ -25,10 +35,10 @@
     { "id": "chrome", "wingetId": "Google.Chrome", "name": "Google Chrome", "category": "Browser" },
     { "id": "discord", "wingetId": "Discord.Discord", "name": "Discord", "category": "Chat", "context": "user",
       "note": "Mesura can restore your saved settings." },
-    { "id": "vencord", "wingetId": "Vendicated.Vencord", "name": "Vencord", "category": "Chat", "context": "user",
-      "detectable": false, "detector": "vencord",
-      "note": "Patches stable Discord with the official Vencord installer; close Discord first, and patch again after a Discord update." },
-    { "id": "spotify", "wingetId": "Spotify.Spotify", "name": "Spotify", "category": "Media", "context": "user",
+    { "id": "vencord", "wingetId": "Vendicated.Vencord", "name": "Vencord", "category": "Chat", "context": "user", "detector": "vencord",
+      "source": "manual", "url": "https://vencord.dev/download/",
+      "note": "Installed by hand from vencord.dev: winget only copies its installer and never runs it. Close Discord, run the installer yourself, and run it again after a Discord update." },
+    { "id": "spotify", "wingetId": "Spotify.Spotify", "name": "Spotify", "category": "Media", "context": "user", "elevationProhibited": true,
       "note": "Mesura can set it up with its defaults or your saved settings." },
     { "id": "vlc", "wingetId": "VideoLAN.VLC", "name": "VLC media player", "category": "Media", "listed": false, "upgrade": true, "uninstall": true },
     { "id": "obs", "wingetId": "OBSProject.OBSStudio", "name": "OBS Studio", "category": "Media", "installLocation": true, "upgrade": true, "uninstall": true },
@@ -40,13 +50,15 @@
       "note": "Mesura can restore your saved settings; account settings apply after you sign in once.", "installLocation": true },
     { "id": "epic", "wingetId": "EpicGames.EpicGamesLauncher", "name": "Epic Games Launcher", "category": "Gaming", "listed": false },
     { "id": "nvcleanstall", "wingetId": "TechPowerUp.NVCleanstall", "name": "NVCleanstall", "category": "Drivers", "listed": false,
-      "note": "Builds a trimmed NVIDIA driver package; the driver install itself is an interactive step in NVCleanstall." },
+      "source": "manual", "url": "https://www.techpowerup.com/download/techpowerup-nvcleanstall/",
+      "note": "Builds a trimmed NVIDIA driver package; the driver install itself is an interactive step in NVCleanstall. Installed by hand from TechPowerUp, its maker: winget's package points at a download TechPowerUp no longer serves." },
     { "id": "nvpi", "wingetId": "Orbmu2k.nvidiaProfileInspector", "name": "NVIDIA Profile Inspector", "category": "Drivers", "listed": false, "upgrade": true,
       "note": "Portable; winget adds it to the command path as 'nvpi'." },
     { "id": "sevenzip", "wingetId": "7zip.7zip", "name": "7-Zip", "category": "Utility", "installLocation": true, "upgrade": true },
     { "id": "notepadpp", "wingetId": "Notepad++.Notepad++", "name": "Notepad++", "category": "Utility", "installLocation": true, "upgrade": true, "uninstall": true },
     { "id": "vscode", "wingetId": "Microsoft.VisualStudioCode", "name": "Visual Studio Code", "category": "Developer", "installLocation": true, "upgrade": true },
-    { "id": "medal", "wingetId": "MedalB.V.Medal", "name": "Medal", "category": "Gaming", "context": "user",
+    { "id": "medal", "wingetId": "MedalB.V.Medal", "name": "Medal", "category": "Gaming", "context": "user", "listed": false,
+      "withdrawn": "Mesura no longer installs Medal: its only winget package (MedalB.V.Medal 4.2309.0) points at an installer that no longer downloads. Install it yourself if you use it.",
       "note": "Game clips and replays (Medal B.V.). Its installer has no folder option." },
     { "id": "regorganizer", "wingetId": "ChemTableSoftware.RegOrganizer", "name": "Reg Organizer", "category": "Utility", "installLocation": true,
       "note": "Registry and uninstall tools (ChemTable Software); a paid app with a trial. Mesura installs it and changes nothing in it." },
@@ -59,7 +71,7 @@
   ],
   // Bundles stay readable for saved profiles and the CLI; the app no longer offers them.
   "bundles": [
-    { "id": "everyday", "name": "Everyday environment", "description": "Brave, Discord with Vencord, Spotify and 7-Zip.",
+    { "id": "everyday", "name": "Everyday environment", "description": "Brave, Discord, Spotify and 7-Zip; Vencord is listed to install by hand.",
       "apps": [ "brave", "discord", "vencord", "spotify", "sevenzip" ] },
     { "id": "gaming", "name": "Gaming PC", "description": "Steam, Discord, Epic and OBS.",
       "apps": [ "steam", "discord", "epic", "obs" ] },

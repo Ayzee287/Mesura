@@ -1,5 +1,4 @@
 using Mesura.Core.Support;
-using Mesura.Setup.Windows;
 
 namespace Mesura.App;
 
@@ -11,12 +10,20 @@ namespace Mesura.App;
 /// </summary>
 public static class StartupChoice
 {
-    /// <summary>What this start should do about administrator rights (<see cref="StartupPolicy.Decide"/> with this process's facts).</summary>
-    public static StartupAction Decide(AppSettings settings, bool alreadyElevated, bool relaunched, bool noElevateArgument, bool trayStart) =>
-        StartupPolicy.Decide(settings.StartupMode, settings.ElevateAtStart, ShellLauncher.ElevationBlockedReason is null, alreadyElevated, relaunched, noElevateArgument, trayStart);
+    /// <summary>
+    /// What this start should do about administrator rights (<see cref="StartupPolicy.Decide"/> with this process's facts). A saved choice that couldn't be read isn't the default one: Mesura then
+    /// starts as it was started, and the window still offers the restart.
+    /// </summary>
+    public static StartupAction Decide(PreferencesFile preferences, bool alreadyElevated, bool relaunched, bool noElevateArgument, bool trayStart)
+    {
+        ArgumentNullException.ThrowIfNull(preferences);
+        var known = preferences.Knows(nameof(AppSettings.StartupMode), nameof(AppSettings.ElevateAtStart));
+        return StartupPolicy.Decide(preferences.Values.StartupMode, preferences.Values.ElevateAtStart, ShellLauncher.ElevationBlockedReason is null, alreadyElevated, relaunched, noElevateArgument || !known,
+            trayStart);
+    }
 
     /// <summary>Whether this start should restart elevated. May show a dialog (before the main window exists) and save a remembered answer.</summary>
-    public static bool WantsAdministrator(StartupAction action, AppSettings settings, SetupStore store)
+    public static bool WantsAdministrator(StartupAction action, PreferencesFile preferences)
     {
         if (action == StartupAction.Elevate)
         {
@@ -32,7 +39,7 @@ public static class StartupChoice
                 ConfirmDialog.Tell(Loc.Get("Start.HowToGet"), Loc.Format("Admin.PerUserHow", AppContext.BaseDirectory, why));
             }
 
-            Remember(settings, store, seen, remembered, "normal");
+            Remember(preferences, seen, remembered, "normal");
             return false;
         }
 
@@ -44,21 +51,24 @@ public static class StartupChoice
         var choice = ConfirmDialog.Choose(Loc.Get("Start.Title"), Loc.Get("Start.Message"), Loc.Get("Start.Restart"), Loc.Get("Start.Continue"), Loc.Get("Start.Remember"), out var keep);
         if (choice is not null)
         {
-            Remember(settings, store, choice, keep, choice == true ? "admin" : "normal");
+            Remember(preferences, choice, keep, choice == true ? "admin" : "normal");
         }
 
         return choice == true;
     }
 
-    private static void Remember(AppSettings settings, SetupStore store, bool? choice, bool remembered, string mode)
+    private static void Remember(PreferencesFile preferences, bool? choice, bool remembered, string mode)
     {
         if (!remembered || choice is null)
         {
             return;
         }
 
-        settings.StartupMode = mode;
-        settings.ElevateAtStart = mode != "normal";
-        settings.Save(store);
+        preferences.Values.StartupMode = mode;
+        preferences.Values.ElevateAtStart = mode != "normal";
+        if (preferences.Save() is { } error)
+        {
+            StartupLog.Note($"the start-up choice wasn't saved: {error}"); // the window says so too (PreferencesNotice)
+        }
     }
 }

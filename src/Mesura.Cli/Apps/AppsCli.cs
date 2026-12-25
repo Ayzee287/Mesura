@@ -241,7 +241,7 @@ internal static class AppsCli
         var skipInstalled = !request.Reinstall;
 
         Console.WriteLine(request.Apply ? "Installing:" : "Preview (nothing installed):");
-        SetupOutput.WritePlan(plan, skipInstalled);
+        SetupOutput.WritePlan(plan, skipInstalled, blockedHere: service.BlockedHere);
         if (!request.Apply)
         {
             Console.WriteLine("Re-run with --apply to install. Installers run silently; some may still ask for elevation.");
@@ -250,9 +250,10 @@ internal static class AppsCli
 
         var started = DateTimeOffset.UtcNow;
         var outcomes = SetupOutput.WithCancel((progress, token) => service.Install(plan, skipInstalled, progress, token));
-        var runId = SetupRun.NewId(started, "apps-install");
+        var store = new SetupStore();
+        var runId = store.NewRunId(started, "apps-install");
         var run = SetupRun.Create(runId, "apps-install", null, SetupRun.Stamp(started), SetupRun.Stamp(DateTimeOffset.UtcNow), outcomes, []);
-        new SetupStore().WriteRunRecord(runId, run.ToJson());
+        store.WriteRunRecord(runId, run.ToJson());
 
         Console.WriteLine("Result:");
         SetupOutput.WriteInstalls(run.Apps);
@@ -345,9 +346,10 @@ internal static class AppsCli
 
         var started = DateTimeOffset.UtcNow;
         var outcomes = SetupOutput.WithCancel((progress, token) => service.Upgrade(due, progress, token));
-        var runId = SetupRun.NewId(started, "apps-update");
+        var store = new SetupStore();
+        var runId = store.NewRunId(started, "apps-update");
         var run = SetupRun.Create(runId, "apps-update", null, SetupRun.Stamp(started), SetupRun.Stamp(DateTimeOffset.UtcNow), outcomes, []);
-        new SetupStore().WriteRunRecord(runId, run.ToJson());
+        store.WriteRunRecord(runId, run.ToJson());
 
         Console.WriteLine("Result:");
         foreach (var e in run.Apps)
@@ -409,9 +411,10 @@ internal static class AppsCli
 
         var started = DateTimeOffset.UtcNow;
         var outcomes = SetupOutput.WithCancel((progress, token) => service.Uninstall(due, progress, token));
-        var runId = SetupRun.NewId(started, "apps-uninstall");
+        var store = new SetupStore();
+        var runId = store.NewRunId(started, "apps-uninstall");
         var run = SetupRun.Create(runId, "apps-uninstall", null, SetupRun.Stamp(started), SetupRun.Stamp(DateTimeOffset.UtcNow), outcomes, []);
-        new SetupStore().WriteRunRecord(runId, run.ToJson());
+        store.WriteRunRecord(runId, run.ToJson());
 
         Console.WriteLine("Result:");
         foreach (var e in run.Apps)
@@ -428,6 +431,7 @@ internal static class AppsCli
         InstallStatus.Succeeded => "uninstalled",
         InstallStatus.SucceededRebootRequired => "restart needed",
         InstallStatus.AlreadyInstalled => "not installed",
+        InstallStatus.NotConfirmed => "NOT CONFIRMED",
         InstallStatus.Cancelled => "cancelled",
         InstallStatus.WingetUnavailable => "no winget",
         _ => "FAILED",
@@ -438,6 +442,8 @@ internal static class AppsCli
         InstallStatus.Succeeded => "updated",
         InstallStatus.SucceededRebootRequired => "restart needed",
         InstallStatus.AlreadyInstalled => "up to date",
+        InstallStatus.NotConfirmed => "NOT CONFIRMED",
+        InstallStatus.Blocked => StepWords.Install(InstallStatus.Blocked),
         InstallStatus.Cancelled => "cancelled",
         InstallStatus.WingetUnavailable => "no winget",
         _ => "FAILED",

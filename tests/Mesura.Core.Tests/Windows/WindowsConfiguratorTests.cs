@@ -116,7 +116,10 @@ internal sealed class FakeWindows : ISystemReader, IWindowsWriter
         }
     }
 
-    public PowerReading ReadPower() => new(Active, Schemes);
+    /// <summary>Asked at every reading of the power plans: <c>true</c> means Windows didn't answer, which the system reader reports as no active plan and an empty list.</summary>
+    public Func<bool>? PowerUnreadable { get; set; }
+
+    public PowerReading ReadPower() => PowerUnreadable?.Invoke() == true ? new(null, new HashSet<string>()) : new(Active, Schemes);
 
     /// <summary>Power settings by "scheme|setting" (the subgroup isn't needed to tell them apart in the fake).</summary>
     public Dictionary<string, uint> PowerSettings { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -148,6 +151,11 @@ internal sealed class FakeWindows : ISystemReader, IWindowsWriter
     public void DuplicatePowerScheme(string sourceGuid, string newGuid, string name, string description)
     {
         Tick();
+        if (!Schemes.Contains(sourceGuid))
+        {
+            throw new InvalidOperationException($"powercfg couldn't copy {sourceGuid} (exit code 1).");
+        }
+
         Writes.Add($"duplicate {sourceGuid} -> {newGuid} '{name}'");
         Schemes.Add(newGuid);
         foreach (var (key, value) in PowerSettings.Where(p => p.Key.StartsWith(sourceGuid + "|", StringComparison.OrdinalIgnoreCase)).ToList())
@@ -184,6 +192,15 @@ internal sealed class FakeWindows : ISystemReader, IWindowsWriter
 
     /// <summary>A setting whose write the tool refuses (a driver that rejects the value).</summary>
     public string? FailAdapterKey { get; set; }
+
+    /// <summary>
+    /// With <see cref="FailAdapterKey"/>: the exception the writer throws, as <c>WindowsWriter</c> does with the PowerShell error it decoded (product quality
+    /// Phase 1, MQ-07); <c>null</c>: a plain one without a cause.
+    /// </summary>
+    public WindowsWriteException? FailAdapterWith { get; set; }
+
+    /// <summary>Called after each registry value write took effect, with the value's full key (a test changes the PC between the write and its read-back).</summary>
+    public Action<string>? AfterRegistryWrite { get; set; }
 
     public IReadOnlyList<AdapterReading>? ReadAdapters() => Adapters?.ToList();
 
@@ -415,7 +432,7 @@ internal sealed class FakeWindows : ISystemReader, IWindowsWriter
         Tick();
         if (string.Equals(FailAdapterKey, keyword, StringComparison.OrdinalIgnoreCase))
         {
-            throw new InvalidOperationException("Windows couldn't change the adapter");
+            throw FailAdapterWith ?? new InvalidOperationException("Windows couldn't change the adapter");
         }
 
         Writes.Add($"adapter {interfaceGuid} {keyword}={registryValue}");
@@ -472,6 +489,7 @@ internal sealed class FakeWindows : ISystemReader, IWindowsWriter
             ExpandKeys.Remove(key);
         }
 
+        AfterRegistryWrite?.Invoke(key);
         if (FailAfterWrite.Contains(key))
         {
             throw new IOException("the write took effect, then the call failed");
@@ -565,6 +583,11 @@ internal sealed class FakeWindows : ISystemReader, IWindowsWriter
     public void ActivatePowerScheme(string schemeGuid)
     {
         Tick();
+        if (!Schemes.Contains(schemeGuid))
+        {
+            throw new InvalidOperationException($"powercfg couldn't make {schemeGuid} active (exit code 1)."); // as powercfg does for a plan that isn't there
+        }
+
         Writes.Add("activate " + schemeGuid);
         Active = schemeGuid;
     }
@@ -572,6 +595,11 @@ internal sealed class FakeWindows : ISystemReader, IWindowsWriter
     public void DeletePowerScheme(string schemeGuid)
     {
         Tick();
+        if (!Schemes.Contains(schemeGuid) || string.Equals(Active, schemeGuid, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"powercfg couldn't delete {schemeGuid} (exit code 1)."); // nor does it delete one that isn't there or is in use
+        }
+
         Writes.Add("delete scheme " + schemeGuid);
         Schemes.Remove(schemeGuid);
     }
@@ -756,7 +784,11 @@ public sealed class WindowsConfiguratorTests
         Assert.Equal("1", pc.Registry[$@"{Theme}\AppsUseLightTheme"].Value);           // the user's later choice kept
         var dark = reverted.Single(r => r.OperationId == "appearance.dark-mode");
         Assert.Equal(WindowsOpStatus.Reverted, dark.Status);
-        Assert.Contains("changed since", dark.Detail, StringComparison.Ordinal);
+        // Product quality, Phase 2: the setting the user put back by hand reads as before the run, and the undo says exactly that (not "changed since").
+        var left = Assert.Single(dark.Left!);
+        Assert.Equal(LeftReason.AlreadyBack, left.Why);
+        Assert.Contains("AppsUseLightTheme", left.Target, StringComparison.Ordinal);
+        Assert.Contains("already as before the run", dark.Detail, StringComparison.Ordinal);
     }
 
     [Fact]

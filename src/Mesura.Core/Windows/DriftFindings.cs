@@ -60,16 +60,16 @@ public static class DriftFindings
     {
         ArgumentNullException.ThrowIfNull(runs);
         var latest = new Dictionary<string, (OwnedChange Change, bool Undo, string Order)>(StringComparer.OrdinalIgnoreCase);
-        foreach (var run in runs.Where(r => r is not null).OrderBy(r => r.StartedUtc, StringComparer.Ordinal).ThenBy(r => r.Id, StringComparer.Ordinal))
+        foreach (var (run, at, steps) in RunPart.InOrder(runs.Where(r => r is not null)))
         {
             var undo = run.Operation is "windows-revert" or "undo";
-            foreach (var step in run.WindowsSteps)
+            foreach (var step in steps)
             {
                 foreach (var change in step.Changes)
                 {
                     if (Key(change) is { } key)
                     {
-                        latest[key] = (new OwnedChange(run, step.OperationId, change), undo, run.StartedUtc);
+                        latest[key] = (new OwnedChange(run, step.OperationId, change), undo, at);
                     }
                 }
             }

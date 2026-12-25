@@ -13,13 +13,17 @@ namespace Mesura.App;
 public sealed class ActivityItem : Observable
 {
     private readonly Services _services;
+    private readonly IReadOnlyList<SetupRun> _history;
     private bool _expanded;
 
-    public ActivityItem(Services services, SetupRun run, AsyncCommand undo)
+    /// <param name="history">The recorded runs: an interrupted setup has more than one, and only together they say what has no value from before.</param>
+    public ActivityItem(Services services, SetupRun run, AsyncCommand undo, SetupRun? putBackBy = null, IReadOnlyList<SetupRun>? history = null)
     {
         _services = services;
+        _history = history ?? [];
         Run = run;
         Undo = undo;
+        PutBackBy = putBackBy;
         CheckNow = new AsyncCommand(CheckNowAsync, () => !_checking, e =>
         {
             _checking = false;
@@ -155,11 +159,10 @@ public sealed class ActivityItem : Observable
             var configured = string.Join(", ", Run.Config.Select(c => c.AppName));
             return Run.Operation switch
             {
-                "apps-install" => Loc.Plural("Activity.AppsInstalled", apps) + (Run.Config.Count > 0 ? " · " + Loc.Get("Activity.AndSetUp") : ""),
+                "apps-install" => Loc.Plural("Activity.AppsInstalled", apps) + (ConfigWords.AnyConfirmed(Run) ? " · " + Loc.Get("Activity.AndSetUp") : ""),
                 "apps-update" => Loc.Plural("Activity.AppsUpdated", apps),
                 "apps-uninstall" => Loc.Plural("Activity.AppsUninstalled", Run.Apps.Count(a => a.Status is InstallStatus.Succeeded or InstallStatus.SucceededRebootRequired)),
-                "config-import" => Loc.Format("Activity.ConfigImported", configured),
-                "config-restore" => Loc.Format("Activity.ConfigRestored", configured),
+                "config-import" or "config-restore" => Loc.Format(ConfigWords.Title(Run), configured),
                 "undo" => Loc.Get("Activity.Undo"),
                 "profile" => Loc.Format("Activity.Profile", Run.ProfileName ?? ""),
                 "setup" => Loc.Format("Activity.Setup", SetupSummary()),
@@ -191,7 +194,7 @@ public sealed class ActivityItem : Observable
             parts.Add(Loc.Plural("Activity.SetupInstalls", installed));
         }
 
-        if (Run.SetupSteps.Any(s => s.Kind == StepKind.NvidiaDriver))
+        if (Run.SetupSteps.Any(s => s.Kind == StepKind.NvidiaDriver && s.State == StepState.Done))
         {
             parts.Add(Loc.Get("Setup.Step.NvidiaDriver"));
         }
@@ -213,16 +216,24 @@ public sealed class ActivityItem : Observable
     {
         RunStatus.Succeeded => RunActions.FinishKey(Run) is null ? Tone.Ok : Tone.Info,
         RunStatus.Incomplete => Tone.Warn,
+        RunStatus.Stopped => Tone.Muted,
         _ => Tone.Danger,
     };
 
     /// <summary>When it ran, and whether it can be undone.</summary>
     public string Subtitle => UndoText.Length > 0 ? $"{When} · {UndoText}" : When;
 
-    public bool CanUndo => RunActions.CanUndo(Run);
+    /// <summary>
+    /// The later undo that put this run back completely (product quality, Phase 2, MQ-16), or <c>null</c>. Then nothing of the run is left for Undo, so it isn't
+    /// offered and the run says when it was put back.
+    /// </summary>
+    public SetupRun? PutBackBy { get; }
 
-    /// <summary>What Undo would and wouldn't put back, in a few words.</summary>
-    public string UndoText => CanUndo
+    public bool CanUndo => PutBackBy is null && RunActions.CanUndo(Run);
+
+    /// <summary>What Undo would and wouldn't put back, in a few words; a run a later undo put back says so.</summary>
+    public string UndoText => PutBackBy is { } undo ? Loc.Format(UndoSummary.FinishesAtRestart(undo) ? "Activity.PutBackRestart" : "Activity.PutBack", RunActions.When(undo.StartedUtc))
+        : CanUndo
         ? Run.Apps.Count > 0 ? Loc.Get("Activity.UndoPartly") : Loc.Get("Activity.UndoFull")
         : Run.Apps.Count > 0 ? Loc.Get("Activity.UndoApps") : "";
 
@@ -232,17 +243,31 @@ public sealed class ActivityItem : Observable
         get
         {
             var lines = new List<StepLine>();
+            if (PutBackBy is { } by && UndoSummary.Of(Run, by, _history).NoPreviousValue is { Count: > 0 } none)
+            {
+                lines.Add(new StepLine(Tone.Warn, RunActions.NoPreviousValue(_services, none)));
+            }
+
             if (Run.WasInterrupted)
             {
                 // 1.0 F3 (F3-05 corrective): "found in place" and "still holds the value the run wrote" are said only of ordinary changes; a change left for undo (an AMD Anti-Lag or
                 // frame-rate-target write the crash interrupted, its switch reading as before) is said apart: unfinished, switch as before, Undo offered, the group not called restored.
                 var kept = InterruptedChanges.Of(Run);
-                lines.Add(new StepLine(Tone.Warn, Loc.Get(kept.Shape switch
+                if (kept.Kept > 0)
                 {
-                    InterruptedShape.LeftForUndoOnly => "Activity.InterruptedLeftOnlyLine",
-                    InterruptedShape.Mixed => "Activity.InterruptedMixedLine",
-                    _ => "Activity.InterruptedLine",
-                })));
+                    lines.Add(new StepLine(Tone.Warn, Loc.Get(kept.Shape switch
+                    {
+                        InterruptedShape.LeftForUndoOnly => "Activity.InterruptedLeftOnlyLine",
+                        InterruptedShape.Mixed => "Activity.InterruptedMixedLine",
+                        _ => "Activity.InterruptedLine",
+                    })));
+                }
+
+                if (Run.Config.Any(c => c.Written.Count > 0))
+                {
+                    lines.Add(new StepLine(Tone.Warn, Loc.Get("Activity.InterruptedConfigLine")));
+                }
+
                 var left = Run.WindowsSteps.Where(s => s.Changes.Any(c => c.LeftForUndo)).Select(s => RunActions.StepName(_services, s)).ToList();
                 if (left.Count > 0)
                 {
@@ -252,9 +277,9 @@ public sealed class ActivityItem : Observable
 
             lines.AddRange(Run.Apps.Select(a => new StepLine(Tone.Of(StepWords.Install(a.Status)),
                 $"{RunActions.AppName(_services, a.AppId)} · {Loc.Get($"{Run.Operation switch { "apps-update" => "Update", "apps-uninstall" => "Uninstall", _ => "Install" }}.{a.Status}")}",
-                a.Status is InstallStatus.Failed or InstallStatus.WingetUnavailable ? a.Detail : null, a.AppId, RunActions.AppName(_services, a.AppId))));
-            lines.AddRange(Run.Config.Select(c => new StepLine(Tone.Of(StepWords.Config(c)), RunActions.ConfigLine(c),
-                c.Status is ConfigImportStatus.Failed or ConfigImportStatus.ChangedSince ? c.Detail : null, c.PortId, c.AppName)));
+                a.Status is InstallStatus.Failed or InstallStatus.WingetUnavailable or InstallStatus.NotConfirmed or InstallStatus.Blocked ? a.Detail : null, a.AppId, RunActions.AppName(_services, a.AppId))));
+            lines.AddRange(Run.Config.Select(c => new StepLine(Tone.Of(StepWords.Config(c)), RunActions.ConfigLine(Run, c),
+                c.Status is ConfigImportStatus.Failed or ConfigImportStatus.ChangedSince || c.NotConfirmed ? c.Detail : null, c.PortId, c.AppName)));
             lines.AddRange(Run.WindowsSteps.Select(w => Run.WasInterrupted && InterruptedChanges.Unfinished(w)
                 ? new StepLine(Tone.Warn, $"{RunActions.StepName(_services, w)} · {Loc.Get("Step.LeftForUndo")}", w.Detail)   // never "applied" (F3-05 corrective)
                 : new StepLine(Tone.Of(StepWords.Windows(w.Status)), $"{RunActions.StepName(_services, w)} · {Loc.Get($"Step.{w.Status}")}", w.Ok ? null : w.Detail)));
@@ -380,17 +405,14 @@ public sealed class ActivityViewModel : Observable, IPageState
         var expanded = Items.Where(i => i.Expanded).Select(i => i.Id).ToHashSet(StringComparer.Ordinal);
         Items.Clear();
         _unreadable = 0;
+        var runs = new List<SetupRun>();
         foreach (var id in _services.Store.ListRuns())
         {
             try
             {
                 if (_services.Store.ReadRunRecord(id) is { } json)
                 {
-                    var run = SetupRun.FromJson(json);
-                    ActivityItem? item = null;
-                    var undo = new AsyncCommand(() => UndoAsync(item!), () => !_busy && !_services.Changing && RunActions.CanUndo(run), Fail);
-                    item = new ActivityItem(_services, run, undo) { Expanded = expanded.Contains(id) };
-                    Items.Add(item);
+                    runs.Add(SetupRun.FromJson(json));
                 }
             }
             catch (Exception e) when (e is IOException or FormatException or UnauthorizedAccessException or ArgumentException)
@@ -398,6 +420,16 @@ public sealed class ActivityViewModel : Observable, IPageState
                 _unreadable++;
                 _services.Log($"History: {id} is unreadable ({e.Message}).");
             }
+        }
+
+        // MQ-16: a run a later undo already put back completely offers no Undo and says when it was put back.
+        var putBack = UndoHistory.PutBack(runs);
+        foreach (var run in runs)
+        {
+            ActivityItem? item = null;
+            var undo = new AsyncCommand(() => UndoAsync(item!), () => !_busy && !_services.Changing && item!.CanUndo, Fail);
+            item = new ActivityItem(_services, run, undo, putBack.GetValueOrDefault(run.Id), runs) { Expanded = expanded.Contains(run.Id) };
+            Items.Add(item);
         }
 
         Raise(nameof(Status));
@@ -426,7 +458,9 @@ public sealed class ActivityViewModel : Observable, IPageState
         Busy = true;
         try
         {
-            if (await RunActions.UndoAndShowAsync(_services, item.Run, Result, Show) is { } undo)
+            var undo = await RunActions.UndoAndShowAsync(_services, item.Run, Result, Show);
+            Load(); // also when nothing went back or its record failed: the undo may have made an entry of an unrecorded sitting, and what is said names it (2026-12-25)
+            if (undo is not null && Items.Any(i => i.Id == undo.Id)) // not there when its record couldn't be written; the banner says so
             {
                 Show(undo.Id);
             }

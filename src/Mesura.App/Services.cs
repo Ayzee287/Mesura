@@ -30,7 +30,7 @@ public sealed class Services
     private Services(
         AppInstallService installer, LoadedCatalog<AppCatalog> apps,
         SystemStateReader reader, WindowsConfigurator windows, LoadedCatalog<WindowsCatalog> windowsCatalog,
-        SetupStore store, StartupEntry startup, CursorBonus cursors, bool sameUser)
+        SetupStore store, PreferencesFile preferences, StartupEntry startup, CursorBonus cursors, bool sameUser)
     {
         Installer = installer;
         Apps = apps;
@@ -41,7 +41,13 @@ public sealed class Services
         Startup = startup;
         Cursors = cursors;
         SameUser = sameUser;
-        Settings = AppSettings.Load(store);
+        Preferences = preferences;
+        if (preferences.Problem is { } problem)
+        {
+            Log($"Preferences ({preferences.State}): {problem}"
+                + (preferences.Unknown.Count > 0 ? $" At their defaults: {string.Join(", ", preferences.Unknown)}." : "")
+                + (preferences.State == PreferencesState.Loaded ? "" : " The file is left as it is."));
+        }
     }
 
     public AppInstallService Installer { get; }
@@ -99,8 +105,11 @@ public sealed class Services
     /// <summary>The bonus cursor pack (Configurations): outside the profiles, one click to apply and one to put the user's own cursors back.</summary>
     public CursorBonus Cursors { get; }
 
-    /// <summary>Mesura's own preferences.</summary>
-    public AppSettings Settings { get; }
+    /// <summary>Mesura's own preferences in use.</summary>
+    public AppSettings Settings => Preferences.Values;
+
+    /// <summary>The file behind them: whether it could be read, and what isn't known.</summary>
+    public PreferencesFile Preferences { get; }
 
     /// <summary>
     /// Whether Mesura runs as the user signed in to this session (elevated or not). When it doesn't (a standard user
@@ -115,10 +124,10 @@ public sealed class Services
 
     public void NvidiaConfigUpdated() => NvidiaConfigChanged?.Invoke();
 
-    /// <summary>Saves the preferences; a failure goes to the session log.</summary>
+    /// <summary>Saves the preferences; a failure goes to the session log and to the window's notice (<see cref="PreferencesNotice"/>).</summary>
     public void SaveSettings()
     {
-        if (Settings.Save(Store) is { } error)
+        if (Preferences.Save() is { } error)
         {
             Log($"Preferences weren't saved: {error}");
         }
@@ -295,6 +304,7 @@ public sealed class Services
         {
             var f = run.Findings;
             Log($"Unfinished run {run.RunId} ({run.Operation}): {f.InPlace} change(s) in place, {f.Other} can't be told, {f.NotMade} never made, {f.AlreadyRecorded} already recorded"
+                + (f.Config > 0 ? $"; {f.Config} settings file(s) written" : "")
                 + (run.Torn ? "; the journal's last line was cut off" : "")
                 + (run.Record is { } record ? $"; recorded as {record.Id}." : "; nothing to undo."));
             foreach (var vendor in run.Vendor ?? [])
@@ -369,22 +379,7 @@ public sealed class Services
     /// </summary>
     public IReadOnlyList<Mesura.Core.Windows.DriftFinding> ReadDriftFindings()
     {
-        var runs = new List<SetupRun>();
-        foreach (var id in Store.ListRuns())
-        {
-            try
-            {
-                if (Store.ReadRunRecord(id) is { } json)
-                {
-                    runs.Add(SetupRun.FromJson(json));
-                }
-            }
-            catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or System.Text.Json.JsonException or FormatException)
-            {
-                // skipped: Activity shows it as unreadable
-            }
-        }
-
+        var runs = Store.ReadRuns();
         if (Mesura.Core.Windows.DriftFindings.Owned(runs).Count == 0)
         {
             return []; // no Mesura-owned GPU or token change: nothing to read, no finding
@@ -401,22 +396,7 @@ public sealed class Services
 
     private IReadOnlyDictionary<string, Activation> LoadPendingActivation()
     {
-        var runs = new List<SetupRun>();
-        foreach (var id in Store.ListRuns().TakeLast(60))
-        {
-            try
-            {
-                if (Store.ReadRunRecord(id) is { } json)
-                {
-                    runs.Add(SetupRun.FromJson(json));
-                }
-            }
-            catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or System.Text.Json.JsonException or FormatException)
-            {
-                // A record that can't be read says nothing about what waits; the Activity page shows the same record as unreadable.
-            }
-        }
-
+        var runs = Store.ReadRuns(newest: 60);   // the ids come newest first: the last sixty would be the oldest
         return Mesura.Core.Setup.PendingActivation.For(runs, DateTimeOffset.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64));
     }
 
@@ -531,14 +511,13 @@ public sealed class Services
         ? "built-in catalog"
         : $@"your edited {System.IO.Path.GetFileName(source)} in %LOCALAPPDATA%\Mesura";
 
-    public static Services Create()
+    public static Services Create(PreferencesFile preferences, SetupStore store)
     {
         var tools = new SystemTools();
         var reader = new SystemStateReader(tools);
         var writer = new WindowsWriter(reader.User, tools);
         var sameUser = ProcessUser.Is(reader.User);
         var windows = CatalogFiles.Windows(reader.IsElevated);
-        var store = new SetupStore();
         return new Services(
             AppDetectors.Installer(reader.User, reader.IsElevated),
             CatalogFiles.Apps(reader.IsElevated),
@@ -546,6 +525,7 @@ public sealed class Services
             new WindowsConfigurator(reader, writer, windows.Catalog),
             windows,
             store,
+            preferences,
             new StartupEntry(reader, writer),
             new CursorBonus(reader, writer, new CursorFiles(store), new CursorSession(sameUser)),
             sameUser);

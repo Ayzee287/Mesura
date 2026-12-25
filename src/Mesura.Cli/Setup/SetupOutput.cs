@@ -8,15 +8,24 @@ namespace Mesura.Cli.Setup;
 /// <summary>Console rendering shared by the <c>apps</c>, <c>config</c>, <c>windows</c>, <c>profile</c> and <c>history</c> verbs.</summary>
 internal static class SetupOutput
 {
-    public static string Origin(AppPackage p) => p.Source == AppSource.Manual ? p.Url : $"{p.SourceArgument}: {p.WingetId}";
+    public static string Origin(AppPackage p) => p.Source != AppSource.Manual ? $"{p.SourceArgument}: {p.WingetId}" : p.Withdrawn.Length > 0 ? "no longer installed by Mesura" : p.Url;
 
-    public static void WritePlan(IReadOnlyList<AppPlanItem> plan, bool skipInstalled, IReadOnlySet<string>? installedEarlier = null)
+    /// <param name="blockedHere">
+    /// <see cref="AppInstallService.BlockedHere"/>: a package whose installer refuses administrator rights where every program runs with them is shown as not run, with
+    /// the reason, as the window's card and PC setup preview show it (Validation Gate 1, S-01: the preview said "install" for a package --apply then refused).
+    /// </param>
+    public static void WritePlan(IReadOnlyList<AppPlanItem> plan, bool skipInstalled, IReadOnlySet<string>? installedEarlier = null, Func<AppPackage, bool>? blockedHere = null)
     {
         foreach (var item in plan)
         {
             var action = installedEarlier?.Contains(item.Package.Id) == true ? "skip (installed earlier)" : PlannedAction(item, skipInstalled);
-            Console.WriteLine($"  {action,-26} {item.Package.Name} ({Origin(item.Package)})");
-            if (item.Package.Note.Length > 0)
+            var blocked = (action.StartsWith("install", StringComparison.Ordinal) || action == "reinstall") && blockedHere?.Invoke(item.Package) == true;
+            Console.WriteLine($"  {(blocked ? "by hand (not run here)" : action),-26} {item.Package.Name} ({Origin(item.Package)})");
+            if (blocked)
+            {
+                Console.WriteLine($"  {"",-26}   {AppInstallService.BlockedDetail(item.Package)}");
+            }
+            else if (item.Package.Note.Length > 0)
             {
                 Console.WriteLine($"  {"",-26}   {item.Package.Note}");
             }
@@ -46,7 +55,9 @@ internal static class SetupOutput
                 ConfigImportStatus.Applied => $"wrote {o.Written.Count} file(s); {o.Applied.Count} setting(s) set (backups kept)",
                 ConfigImportStatus.Unchanged when o.DestinationMissing.Count > 0 || o.WaitingOnScope.Count > 0 => "WAITING: nothing written yet (see below)",
                 ConfigImportStatus.Unchanged => $"already as in the bundle ({o.Applied.Count} setting(s)); nothing to write",
+                ConfigImportStatus.SkippedAppRunning when o.NotConfirmed => $"NOT CONFIRMED: the app started meanwhile; {o.Written.Count} file(s) written (backups kept)",
                 ConfigImportStatus.SkippedAppRunning => "SKIPPED: app is running",
+                _ when o.Written.Count > 0 => $"FAILED: {o.Written.Count} file(s) written, but not all settings are in place (backups kept)",
                 _ => "FAILED",
             };
             Console.WriteLine($"  {o.AppName}: {what}");
@@ -216,6 +227,8 @@ internal static class SetupOutput
         InstallStatus.AlreadyInstalled => "already installed",
         InstallStatus.Manual => "manual",
         InstallStatus.Failed => "FAILED",
+        InstallStatus.NotConfirmed => "NOT CONFIRMED",
+        InstallStatus.Blocked => StepWords.Install(InstallStatus.Blocked),
         InstallStatus.Cancelled => "cancelled",
         InstallStatus.WingetUnavailable => "no winget",
         _ => status.ToString(),
@@ -223,8 +236,8 @@ internal static class SetupOutput
 
     private static string PlannedAction(AppPlanItem item, bool skipInstalled) => item switch
     {
-        { Package.Source: AppSource.Manual } => "manual (not run)",
         { State: InstallState.Installed } when skipInstalled => "skip (installed)",
+        { Package.Source: AppSource.Manual } => "manual (not run)",
         { State: InstallState.Installed } => "reinstall",
         { State: InstallState.NotInstalled } => "install",
         { Package.Detectable: false } => "install (can't detect)",

@@ -1,5 +1,8 @@
 # Exact composition of the two 0.6.0 profiles
 
+> **Historical (note of 2026-12-19).** This is the composition of 0.6.0. The levels have changed since: 29 default and 4 optional entries in Mesura Reference, 72 and 21 in Maximum performance (held-back graphics entries not
+> counted). `mesura windows presets` prints the default entries of the build you run; `ReadmeFactsTests` keeps the README's numbers equal to them.
+
 Written 2026-11-04 after the owner's final decisions on the profile composition (section 1). Generated from `src/Mesura.Core/Profiles/profiles.json` and `windows.catalog.json`, so it is the composition the code holds; a test
 (`ProfileDecisionsTests`) pins the parts decided here. Profile ids (`recommended-gaming` = Mesura Reference, `maximum-performance`) and the Profile Planner are unchanged. Nothing was applied to a real PC.
 

@@ -32,7 +32,13 @@ public sealed class RunJournalFile : IChangeJournal
 
     public string RunId => _runId;
 
-    public void Record(string operationId, string operationName, Activation activation, RecordedChange change)
+    public void Record(string operationId, string operationName, Activation activation, RecordedChange change) =>
+        Append(RunJournal.EntryLine(operationId, operationName, activation, change));
+
+    /// <summary>An app's settings file is about to be replaced; throws when that can't be kept, and the file is then left alone.</summary>
+    public void Replacing(RunJournalConfig config) => Append(RunJournal.ConfigLine(config));
+
+    private void Append(string line)
     {
         lock (_gate)
         {
@@ -42,7 +48,7 @@ public sealed class RunJournalFile : IChangeJournal
                 _started = true;
             }
 
-            _store.AppendJournal(_runId, RunJournal.EntryLine(operationId, operationName, activation, change));
+            _store.AppendJournal(_runId, line);
         }
     }
 

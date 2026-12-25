@@ -14,9 +14,9 @@ public sealed class AppRedesignTests
     [Fact]
     public void Removed_apps_stay_in_the_catalog_for_profiles_but_are_not_listed()
     {
-        string[] unlisted = ["zoom", "firefox", "epic", "vlc", "git", "nvpi", "nvcleanstall"];
+        string[] unlisted = ["zoom", "firefox", "epic", "vlc", "git", "nvpi", "nvcleanstall", "medal"];
         Assert.All(unlisted, id => Assert.False(Catalog.ById(id)!.Listed, id));
-        Assert.All(["brave", "discord", "vencord", "spotify", "steam", "sevenzip", "obs", "chrome", "notepadpp", "vscode", "medal", "regorganizer", "autoruns", "anydesk", "telegram", "ayugram"],
+        Assert.All(["brave", "discord", "vencord", "spotify", "steam", "sevenzip", "obs", "chrome", "notepadpp", "vscode", "regorganizer", "autoruns", "anydesk", "telegram", "ayugram"],
             id => Assert.True(Catalog.ById(id)!.Listed, id));
     }
 

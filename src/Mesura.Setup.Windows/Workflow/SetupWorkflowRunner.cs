@@ -32,13 +32,17 @@ public sealed record SetupContext(
     Func<bool?>? ReadBattery = null,
     IRestorePoints? RestorePoints = null,
     Func<NvInstallChecklist, bool>? ConfirmDriverInstall = null,
-    INvidiaBackupVault? NvidiaBackups = null);
+    INvidiaBackupVault? NvidiaBackups = null)
+{
+    /// <summary>The journal of the step being run (set by the runner for each step): its app settings and Windows changes are on the disk before they are made, until the record holds them.</summary>
+    internal RunJournalFile? Journal { get; init; }
+}
 
 /// <summary>One sitting of a setup: where it stands now, its history record so far, and anything to tell the user.</summary>
 /// <param name="KeptSettings">Apps this sitting installed that already had settings on this PC, which were left as they were.</param>
 /// <param name="RecordError">Why the history record couldn't be written, if it couldn't.</param>
 /// <param name="SaveError">
-/// Why the setup's progress couldn't be saved, if it couldn't: the sitting stopped there, so nothing ran unrecorded.
+/// Why the setup's progress, or what an earlier sitting changed, couldn't be saved, if it couldn't: the sitting stopped there, so nothing ran unrecorded.
 /// </param>
 public sealed record SetupSitting(PendingSetup Setup, SetupRun Run, IReadOnlyList<string> KeptSettings, string? RecordError, string? SaveError = null);
 
@@ -92,15 +96,27 @@ public static class SetupWorkflowRunner
         string? saveError = null;
         SetupRun Sitting() => SetupRun.Create(setup.RunId, operation, null, setup.StartedUtc, SetupRun.Stamp(context.Clock()), installs, config, windows, steps);
 
+        // What an earlier sitting of this setup changed and only its journal holds (it died and wasn't recovered yet, or its record couldn't be written) is recorded before anything else: this
+        // sitting's record removes the journal. When that can't be done nothing runs, so the original values are never given up for the sake of going on.
+        if (KeepEarlier(setup, context) is { } notKept)
+        {
+            return new SetupSitting(setup, Sitting(), kept, null, notKept);
+        }
+
+        context = context with { Clock = RunClock.After(context.Store, setup.RunId, context.Clock) };
+
         // Kept before the first step too, so a setup interrupted in its first step (cancelled, or Mesura closed) continues.
-        if (persist && !setup.Finished && (saveError = TrySave(setup, context.Store)) is not null)
+        if (persist && !setup.Finished && (saveError = KeepUnreadable(context) ?? TrySave(setup, context.Store)) is not null)
         {
             return new SetupSitting(setup, Sitting(), kept, null, saveError);
         }
 
+        // A step of the first kinds (runtimes, apps, Windows) is recorded as a step only when an earlier sitting marked it unfinished; its outcome then replaces that mark.
+        var marked = MarkedUnfinished(setup, context.Store);
         while (setup.Next is { State: StepState.Pending } step && !cancellationToken.IsCancellationRequested)
         {
             onProgress?.Invoke(step.Kind, "");
+            context = context with { Journal = new RunJournalFile(context.Store, setup.RunId, operation, context.Clock()) };
             StepState state;
             string detail;
             string? value;
@@ -121,15 +137,20 @@ public static class SetupWorkflowRunner
             {
                 // One step's failure is recorded and the next steps still run, as a failed app install doesn't stop a batch.
                 (state, detail, value) = (StepState.Failed, e.Message, null);
+                if (KeepEarlier(setup, context) is { } lost)
+                {
+                    // It had changed something before it stopped, and that can't be recorded now: the journal stays, and nothing that would remove it runs.
+                    return new SetupSitting(setup, Sitting(), kept, recordError, lost);
+                }
             }
 
             if (cancellationToken.IsCancellationRequested)
             {
-                break; // stopped part-way: the step runs again when the setup continues (what it finished is skipped then)
+                break; // stopped part-way: the step runs again when the setup continues (what it finished is skipped then); marked in the record below
             }
 
             setup = setup.With(step.Kind, state, detail, value);
-            if (step.Kind >= StepKind.NvidiaBackup)
+            if (step.Kind >= StepKind.NvidiaBackup || marked.Contains(step.Kind))
             {
                 steps.Add(new SetupStepOutcome(step.Kind, state, detail, value,
                     step.Kind == StepKind.NvidiaProfile && adjusted.Count > 0 ? [.. adjusted] : null));
@@ -142,6 +163,14 @@ public static class SetupWorkflowRunner
             {
                 break;
             }
+        }
+
+        // Product quality, Phase 1 (D-5): a sitting the user cancelled, part-way through a step or between two, marks the step it stopped at in the record, so
+        // neither Activity nor the Setup page reads the sitting as finished; what the steps already did is in the record as itself. The mark is replaced by the
+        // step's outcome when the setup continues, or becomes "stopped by you" when it is discarded.
+        if (cancellationToken.IsCancellationRequested && setup.Next is { State: StepState.Pending } stoppedAt && steps.All(s => s.Kind != stoppedAt.Kind))
+        {
+            steps.Add(new SetupStepOutcome(stoppedAt.Kind, StepState.Pending, "Stopped part-way; continue the setup to finish this step."));
         }
 
         var run = Sitting();
@@ -166,13 +195,14 @@ public static class SetupWorkflowRunner
         setup = setup.With(StepKind.NvidiaDriver, state, detail, installedNow);
         var run = SetupRun.Create(setup.RunId, "setup", null, setup.StartedUtc, SetupRun.Stamp(context.Clock()), [], [], [],
             [new SetupStepOutcome(StepKind.NvidiaDriver, state, detail, installedNow)]);
-        var recordError = Record(setup, run, context.Store);
+        var recordError = Record(setup, run, context.Store, keepJournal: true); // it holds nothing of a sitting that may have died before this
         return new SetupSitting(setup, run, [], recordError, TrySave(setup, context.Store));
     }
 
     /// <summary>
-    /// Stops a setup: its unfinished steps are left undone, the record keeps what was done, and a step it recorded as
-    /// waiting (the driver) is marked discarded there, so Activity doesn't keep asking to continue a setup that is gone.
+    /// Stops a setup: its unfinished steps are left undone and the record keeps what was done. Product quality, Phase 1 (D-5): every step not done (waiting,
+    /// stopped part-way, or never started) is recorded as <see cref="StepState.Stopped"/>, so the run reads "Stopped by you" with those steps named, never
+    /// "Done", and Activity doesn't keep asking to continue a setup that is gone. A setup that changed nothing yet has no record and gets none.
     /// </summary>
     public static void Discard(SetupStore store)
     {
@@ -182,14 +212,15 @@ public static class SetupWorkflowRunner
             try
             {
                 var run = SetupRun.FromJson(json);
-                if (run.SetupSteps.Any(s => s.State is StepState.Waiting or StepState.Pending))
+                const string Why = "Not done: the setup was discarded before this step finished.";
+                var recorded = run.SetupSteps.Select(s => s.State is StepState.Waiting or StepState.Pending ? s with { State = StepState.Stopped, Detail = Why } : s).ToList();
+                var notStarted = setup.Steps
+                    .Where(s => !s.Finished && recorded.All(r => r.Kind != s.Kind))
+                    .Select(s => new SetupStepOutcome(s.Kind, StepState.Stopped, Why));
+                recorded.AddRange(notStarted);
+                if (recorded.Any(s => s.State == StepState.Stopped))
                 {
-                    store.WriteRunRecord(setup.RunId, (run with
-                    {
-                        Steps = [.. run.SetupSteps.Select(s => s.State is StepState.Waiting or StepState.Pending
-                            ? s with { State = StepState.Skipped, Detail = "The setup was discarded before this step finished." }
-                            : s)],
-                    }).ToJson());
+                    store.WriteRunRecord(setup.RunId, (run with { Steps = recorded }).ToJson(), keepJournal: true);
                 }
             }
             catch (FormatException)
@@ -213,6 +244,51 @@ public static class SetupWorkflowRunner
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// An unfinished setup this build can't read (a newer Mesura's, a damaged file) was never offered to be continued, and the setup that starts now would take its place: it is kept beside it. An
+    /// error to show when it can't be, or <c>null</c>.
+    /// </summary>
+    private static string? KeepUnreadable(SetupContext context)
+    {
+        try
+        {
+            if (context.Store.ReadPendingSetup() is { } json)
+            {
+                _ = PendingSetup.FromJson(json);
+            }
+
+            return null;
+        }
+        catch (Exception e) when (e is FormatException or ArgumentException)
+        {
+            try
+            {
+                context.Store.KeepUnreadablePendingSetup(context.Clock());
+                return null;
+            }
+            catch (Exception kept) when (kept is IOException or UnauthorizedAccessException)
+            {
+                return kept.Message;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return e.Message;
+        }
+    }
+
+    /// <summary>Records what only the journal of this setup still holds (<see cref="RunRecovery.BeforeContinuing"/>); why that couldn't be done, or <c>null</c>.</summary>
+    private static string? KeepEarlier(PendingSetup setup, SetupContext context)
+    {
+        if (!context.Store.HasJournal(setup.RunId))
+        {
+            return null;
+        }
+
+        context.RefreshReader?.Invoke();
+        return RunRecovery.BeforeContinuing(context.Store, setup.RunId, c => context.Windows?.Check(c) ?? ChangeState.Other, context.Clock, context.Locate);
     }
 
     private static string Describe(string version) => version.Length > 0 ? version : "unknown";
@@ -240,7 +316,7 @@ public static class SetupWorkflowRunner
     }
 
     /// <summary>Adds this sitting to the setup's history record (one record per setup); an error to show, or <c>null</c>.</summary>
-    private static string? Record(PendingSetup setup, SetupRun sitting, SetupStore store)
+    private static string? Record(PendingSetup setup, SetupRun sitting, SetupStore store, bool keepJournal = false)
     {
         try
         {
@@ -251,12 +327,13 @@ public static class SetupWorkflowRunner
             }
 
             var run = earlier is null ? sitting : earlier.Then(sitting);
-            if (earlier is null && run.ChangedNothing)
+            // Nothing done or waiting yet (a cancel mark alone is not something done): no record, as a profile re-run that finds everything done leaves none.
+            if (earlier is null && (run with { Steps = [.. run.SetupSteps.Where(s => s.State != StepState.Pending)] }).ChangedNothing)
             {
-                return null; // nothing done or waiting yet: no record, as a profile re-run that finds everything done leaves none
+                return null;
             }
 
-            store.WriteRunRecord(setup.RunId, run.ToJson());
+            store.WriteRunRecord(setup.RunId, run.ToJson(), keepJournal);
             return null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException)
@@ -306,12 +383,12 @@ public static class SetupWorkflowRunner
         // later sitting finds it already installed and wouldn't set it up.
         if (bundle is not null && configure.Count > 0)
         {
-            config.AddRange(ConfigService.Import(bundle, configure, context.Store, runId, context.Locate, context.IsRunning));
+            config.AddRange(ConfigService.Import(bundle, configure, context.Store, runId, context.Locate, context.IsRunning, context.Journal));
         }
 
         var (state, detail, value) = Summarise(outcomes, "app");
-        return config.Any(c => c.Status == ConfigImportStatus.Failed) && state == StepState.Done
-            ? (StepState.Failed, detail + " Some app settings couldn't be set up.", value)
+        return config.Any(c => c.Status == ConfigImportStatus.Failed || c.NotConfirmed) && state == StepState.Done
+            ? (StepState.Partial, detail + (config.Any(c => c.Status == ConfigImportStatus.Failed) ? " Some app settings couldn't be set up." : " Some app settings aren't confirmed."), value)
             : (state, detail, value);
     }
 
@@ -325,12 +402,15 @@ public static class SetupWorkflowRunner
         var ops = step.Items.Select(context.WindowsCatalog.ById).OfType<WindowsOperation>().ToList();
         context.RefreshReader?.Invoke();
         // The setup's journal: each change is on disk before it is made, and the setup's record, written after this step, replaces it (0.8).
-        var outcomes = context.Windows.Apply(ops, cancellationToken, new RunJournalFile(context.Store, runId, "setup", context.Clock()));
-        windows.AddRange(outcomes);
+        var outcomes = context.Windows.Apply(ops, cancellationToken, context.Journal ?? new RunJournalFile(context.Store, runId, "setup", context.Clock()));
+        // Dated here, once: the sitting is recorded after every step and again at its end, and the same change with two times would be kept as two changes (SetupRun.Then).
+        var written = SetupRun.Stamp(context.Clock());
+        windows.AddRange(outcomes.Select(o => o.Changes.Count == 0 ? o : o with { Changes = [.. o.Changes.Select(c => c with { WrittenUtc = written })] }));
         var applied = outcomes.Count(o => o.Status == WindowsOpStatus.Applied);
-        return outcomes.All(o => o.Ok)
+        var fine = outcomes.Count(o => o.Ok);
+        return fine == outcomes.Count
             ? (StepState.Done, $"{applied} of {outcomes.Count} Windows setting(s) applied.", null)
-            : (StepState.Failed, $"{applied} of {outcomes.Count} applied; {outcomes.Count(o => !o.Ok)} didn't.", null);
+            : (fine > 0 ? StepState.Partial : StepState.Failed, $"{applied} of {outcomes.Count} applied; {outcomes.Count - fine} didn't.", null);
     }
 
     /// <summary>The backup step's value when its export was read and held no customised profile.</summary>
@@ -439,8 +519,11 @@ public static class SetupWorkflowRunner
                 + "with no copy left. Fix what the backup step says and run the setup again, or install the driver yourself.", null);
         }
 
+        // Product quality, D-3 (2026-12-17): NVCleanstall is installed through winget only while its catalog entry is a winget one. Today it is a manual entry
+        // (winget's package points at a download TechPowerUp no longer serves), so nothing is installed and the step says where the user gets it.
         var path = context.Nvidia.FindNvCleanstall();
-        if (path is null && context.Apps.ById("nvcleanstall") is { } package)
+        var package = context.Apps.ById("nvcleanstall");
+        if (path is null && package is { Source: not AppSource.Manual })
         {
             var outcomes = Install(context, [package], StepKind.NvidiaDriver, onProgress, cancellationToken);
             installs.AddRange(outcomes);
@@ -449,7 +532,10 @@ public static class SetupWorkflowRunner
 
         if (path is null)
         {
-            return (StepState.Failed, "NVCleanstall couldn't be installed or found.", null);
+            return (StepState.Failed, package is { Source: AppSource.Manual, Url.Length: > 0 }
+                ? $"NVCleanstall isn't installed, so the driver step didn't start and the driver wasn't changed. Mesura doesn't install NVCleanstall: winget's package for it "
+                    + $"points at a download that no longer works. Get it from TechPowerUp, its maker ({package.Url}), install it, then run the setup again; or install the driver yourself."
+                : "NVCleanstall couldn't be installed or found, so the driver step didn't start and the driver wasn't changed.", null);
         }
 
         // The automated route first (the owner's choice): Mesura sets NVCleanstall up through its window and presses Install. Whatever stops it leaves NVCleanstall open and the
@@ -675,12 +761,42 @@ public static class SetupWorkflowRunner
         return context.Installer.Install(plan, skipInstalled: true, (package, line) => onProgress?.Invoke(kind, $"{package.Name}: {line.Trim()}"), cancellationToken);
     }
 
+    /// <summary>
+    /// A step's state from its installs (product quality, Phase 1): every outcome class is counted in the detail (none is dropped, so a manual or unconfirmed
+    /// install isn't hidden), and a step where some apps were installed and others weren't is <see cref="StepState.Partial"/>, not "failed" (which would hide
+    /// what was done) and not "done" (which would hide what wasn't).
+    /// </summary>
     private static (StepState, string, string?) Summarise(IReadOnlyList<InstallOutcome> outcomes, string noun)
     {
         var installed = outcomes.Count(o => o.Status is InstallStatus.Succeeded or InstallStatus.SucceededRebootRequired);
+        var already = outcomes.Count(o => o.Status == InstallStatus.AlreadyInstalled);
         var failed = outcomes.Count(o => o.Status is InstallStatus.Failed or InstallStatus.WingetUnavailable);
-        var detail = $"{installed} {noun}(s) installed, {outcomes.Count(o => o.Status == InstallStatus.AlreadyInstalled)} already there"
-            + (failed > 0 ? $", {failed} failed." : ".");
-        return (failed > 0 ? StepState.Failed : StepState.Done, detail, null);
+        var unconfirmed = outcomes.Count(o => o.Status == InstallStatus.NotConfirmed);
+        var manual = outcomes.Count(o => o.Status is InstallStatus.Manual or InstallStatus.Blocked); // D-106: not started here on purpose, installed by hand
+        var cancelled = outcomes.Count(o => o.Status == InstallStatus.Cancelled);
+        var parts = new List<string> { $"{installed} {noun}(s) installed", $"{already} already there" };
+        parts.AddRange(new[] { (unconfirmed, "not confirmed after winget's success"), (manual, "to install by hand"), (cancelled, "cancelled"), (failed, "failed") }
+            .Where(p => p.Item1 > 0).Select(p => $"{p.Item1} {p.Item2}"));
+        var detail = string.Join(", ", parts) + ".";
+        var notDone = failed + unconfirmed + cancelled;
+        var state = notDone == 0 ? StepState.Done
+            : installed + already > 0 ? StepState.Partial
+            : StepState.Failed;
+        return (state, detail, null);
+    }
+
+    /// <summary>The kinds of the first steps (runtimes, apps, Windows) an earlier sitting of this setup recorded as unfinished.</summary>
+    private static HashSet<StepKind> MarkedUnfinished(PendingSetup setup, SetupStore store)
+    {
+        try
+        {
+            return store.ReadRunRecord(setup.RunId) is { } json
+                ? [.. SetupRun.FromJson(json).SetupSteps.Where(s => s.Kind < StepKind.NvidiaBackup && s.State is StepState.Pending or StepState.Waiting).Select(s => s.Kind)]
+                : [];
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException)
+        {
+            return [];
+        }
     }
 }

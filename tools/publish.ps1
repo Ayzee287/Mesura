@@ -17,23 +17,31 @@
 param(
   [string]$Label = 'review',
   [string]$Out = '',
+  [string]$Version = '',     # another version than Directory.Build.props': for the older and newer packages of an end-to-end run only (needs -Out and a -Label)
   [int]$BuildNumber = 0,     # the file version's last number (default: hours since 2026-10-01); a test that needs an OLDER and a NEWER build within one hour sets it
   [switch]$Sign,            # Authenticode-sign Mesura.exe and cli\mesura.exe (tools\sign-release.ps1) before they are zipped
   [string]$Thumbprint = '', # the certificate in the Windows store, or
-  [string]$PfxPath = ''     # a PFX file (its password in MESURA_SIGN_PFX_PASSWORD)
+  [string]$PfxPath = '',    # a PFX file (its password in MESURA_SIGN_PFX_PASSWORD)
+  # D-105: a build that also trusts the TEST update key (-p:MesuraTestUpdateKey=true), for update end-to-end runs only. It needs -Out and a label, is marked
+  # in build.json (testUpdateKey) and BUILD.txt, and tools\make-release.ps1 refuses it.
+  [switch]$TestUpdateKey
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $artifacts = Join-Path $repo 'artifacts'
 $current = if ($Out) { $Out } else { Join-Path $artifacts 'current' }
+if ($TestUpdateKey -and (-not $Out -or -not $Label)) { throw 'A test-key build (-TestUpdateKey) is for end-to-end runs only: give it -Out (never artifacts\current) and a -Label.' }
+if ($Version -and (-not $Out -or -not $Label)) { throw 'A build under another version (-Version) is for end-to-end runs only: give it -Out (never artifacts\current) and a -Label.' }
 $installed = Join-Path $env:LOCALAPPDATA 'Programs\Mesura'
 if ([IO.Path]::GetFullPath($current).TrimEnd('\').StartsWith([IO.Path]::GetFullPath($installed).TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
   throw "Refusing to publish into the installed Mesura ($installed). Publish to artifacts\current and copy by hand if you mean to."
 }
 
 # The first PropertyGroup's Version (Directory.Build.props has a second, conditional group since 1.0.0).
-$version = @(([xml](Get-Content (Join-Path $repo 'Directory.Build.props'))).Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ })[0]
+$override = $Version   # PowerShell names are case-insensitive: $version below is the same variable as the parameter
+$version = if ($override) { $override } else { @(([xml](Get-Content (Join-Path $repo 'Directory.Build.props'))).Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ })[0] }
+$numeric = $version.Split('-')[0]   # a file version holds numbers only: 1.1.0-preview.1 is 1.1.0.<build>
 $stamp = if ($Label) { "$version-$Label" } else { $version }
 $commit = (git -C $repo rev-parse --short HEAD).Trim()
 $dirty = [bool](git -C $repo status --porcelain)
@@ -94,9 +102,9 @@ New-Item -ItemType Directory -Force -Path $current | Out-Null
 $buildHours = [int](([datetime]::UtcNow - [datetime]'2026-10-01').TotalHours)
 # Two builds in the same hour would share a file version, and an upgrade between them would keep the old files while registering the new product (seen
 # 2026-10-31 with two test builds an hour apart at most): a build is never given the file version of the one it replaces.
-if ($BuildNumber -gt 0) { $buildHours = $BuildNumber } elseif ($previousFileVersion -and "$previousFileVersion" -match '^(.+)\.(\d+)$' -and $Matches[1] -eq "$version" -and [int]$Matches[2] -ge $buildHours) { $buildHours = [int]$Matches[2] + 1 }
-$fileVersion = "$version.$buildHours"
-$versionArgs = @("-p:FileVersion=$fileVersion"; if ($Label) { "-p:Version=$stamp" })
+if ($BuildNumber -gt 0) { $buildHours = $BuildNumber } elseif ($previousFileVersion -and "$previousFileVersion" -match '^(.+)\.(\d+)$' -and $Matches[1] -eq $numeric -and [int]$Matches[2] -ge $buildHours) { $buildHours = [int]$Matches[2] + 1 }
+$fileVersion = "$numeric.$buildHours"
+$versionArgs = @("-p:FileVersion=$fileVersion"; if ($Label) { "-p:Version=$stamp" }; if ($TestUpdateKey) { '-p:MesuraTestUpdateKey=true' })
 # Every publish starts from a clean Release build: an incremental WPF build once left out the compiled pages after only
 # a localization file had changed, and that app stopped at start ("Cannot locate resource 'mainwindow.xaml'").
 foreach ($project in 'src\Mesura.App\Mesura.App.csproj', 'src\Mesura.Cli\Mesura.Cli.csproj') {
@@ -168,6 +176,7 @@ $build = [ordered]@{
   version     = $stamp
   commit      = $commit
   uncommitted = $dirty
+  testUpdateKey = [bool]$TestUpdateKey
   productVersion = $productVersion
   fileVersion = $fileVersion
   builtLocal  = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
@@ -188,7 +197,7 @@ $text = @"
 Mesura $stamp
 Commit:      $commit$(if ($dirty) { ' (built from a working tree with uncommitted changes)' } else { '' })
 Executables: $productVersion
-Built:       $($build.builtLocal)
+Built:       $($build.builtLocal)$(if ($TestUpdateKey) { "`nUpdate keys: production AND the TEST key (D-105): for end-to-end runs only, never released" })
 Run:         Mesura\Mesura.exe   (or tools\run-current.cmd in the repository)
 Zip:         $($build.zip)
 SHA-256:     Mesura.exe $($build.sha256.app)

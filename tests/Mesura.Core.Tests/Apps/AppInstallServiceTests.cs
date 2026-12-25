@@ -4,20 +4,47 @@ namespace Mesura.Core.Tests.Apps;
 
 public sealed class AppInstallServiceTests
 {
-    /// <summary>A scripted winget stand-in: fixed availability, canned list output, and recorded install calls.</summary>
+    /// <summary>
+    /// A scripted winget stand-in that models the PC: fixed availability, recorded install calls, and a list of what is installed. An install that exits
+    /// with a success code adds the app to that list (as on a real PC) unless <see cref="Registers"/> is off (an installer that returns early or never
+    /// registers); <see cref="ListedAfter"/> makes the app appear only on a later look (a registration that lags the installer's exit); <see cref="Unreadable"/>
+    /// makes every look after an install fail.
+    /// </summary>
     private sealed class FakeWinget(bool available, params string[] installedIds) : IWingetRunner
     {
         private readonly Dictionary<string, int> _exit = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _installed = new(installedIds, StringComparer.Ordinal);
+        private readonly Dictionary<string, int> _looksLeft = new(StringComparer.Ordinal);
         public List<string> Installed { get; } = [];
         public Action? DuringInstall { get; set; }
+        public Action? OnList { get; set; }
+        public bool Registers { get; set; } = true;
+        public int ListedAfter { get; set; }
+        public bool Unreadable { get; set; }
+        public int Looks { get; private set; }
 
         public FakeWinget WithExit(string wingetId, int code) { _exit[wingetId] = code; return this; }
 
         public bool IsAvailable() => available;
-        public WingetRunResult List(AppPackage package) =>
-            installedIds.Contains(package.WingetId)
+        public WingetRunResult List(AppPackage package)
+        {
+            Looks++;
+            OnList?.Invoke();
+            if (Unreadable && Installed.Contains(package.WingetId))
+            {
+                return new WingetRunResult(true, unchecked((int)0x8A150107), "");
+            }
+
+            if (_looksLeft.TryGetValue(package.WingetId, out var left) && left > 0)
+            {
+                _looksLeft[package.WingetId] = left - 1;
+                return new WingetRunResult(true, WingetOutput.NoApplicationsFound, "No installed package found matching input criteria.");
+            }
+
+            return _installed.Contains(package.WingetId)
                 ? new WingetRunResult(true, 0, $"Name Id Version Source\n---------------\n{package.Name} {package.WingetId} 1.0 winget")
                 : new WingetRunResult(true, WingetOutput.NoApplicationsFound, "No installed package found matching input criteria.");
+        }
 
         public WingetRunResult Install(AppPackage package, Action<string>? onOutput, CancellationToken cancellationToken)
         {
@@ -25,13 +52,21 @@ public sealed class AppInstallServiceTests
             onOutput?.Invoke("-");
             onOutput?.Invoke($"fake install {package.WingetId}");
             DuringInstall?.Invoke();
-            return new WingetRunResult(true, _exit.GetValueOrDefault(package.WingetId, 0));
+            var code = _exit.GetValueOrDefault(package.WingetId, 0);
+            if (Registers && WingetOutput.DescribeInstall(code).Status is InstallStatus.Succeeded or InstallStatus.SucceededRebootRequired)
+            {
+                _installed.Add(package.WingetId);
+                _looksLeft[package.WingetId] = ListedAfter;
+            }
+
+            return new WingetRunResult(true, code);
         }
     }
 
     private static readonly AppPackage Brave = AppCatalog.Default.ById("brave")!;
     private static readonly AppPackage Spotify = AppCatalog.Default.ById("spotify")!;
-    private static readonly AppPackage Vencord = AppCatalog.Default.ById("vencord")!;
+    // An app winget can install but not list and that has no detector, as Vencord was in the catalog until 2026-12-23.
+    private static readonly AppPackage Vencord = AppCatalog.Default.ById("vencord")! with { Source = AppSource.Winget, Url = "", Detectable = false };
     private static readonly AppPackage ManualTool = new("tool", "", "Tool", "Utility", AppSource.Manual, Url: "https://example.org/tool");
 
     private static AppPlanItem Item(AppPackage p, InstallState s) => new(p, s);

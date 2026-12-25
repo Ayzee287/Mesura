@@ -133,7 +133,7 @@ public static class WingetOutput
         [0x8A150005] = (InstallStatus.Cancelled, "Cancelled."),
         [0x8A150014] = (InstallStatus.Failed, "winget found no package with this id."),
         [0x8A150010] = (InstallStatus.Failed, "None of the package's installers apply to this system."),
-        [0x8A150011] = (InstallStatus.Failed, "The downloaded installer's hash did not match its manifest."),
+        [0x8A150011] = (InstallStatus.Failed, "The downloaded installer's hash did not match its manifest: the file at that address is not the one the catalog describes (S-05: a vendor that replaces its installer in place causes this until winget's catalog catches up), so it was not run."),
         [0x8A150101] = (InstallStatus.Failed, "The application is running; close it and try again."),
         [0x8A150103] = (InstallStatus.Failed, "A file is in use; close the application and try again."),
         [0x8A150102] = (InstallStatus.Failed, "Another installation is in progress; try again later."),
@@ -143,7 +143,36 @@ public static class WingetOutput
         [0x8A150107] = (InstallStatus.Failed, "No network connection."),
         [0x8A15010A] = (InstallStatus.Failed, "Restart Windows, then try again."),
         [0x8A15010F] = (InstallStatus.Failed, "Blocked by policy."),
+        // Product quality, Phase 1 (MQ-13): decoded with `winget error <code>` on 2026-12-15.
+        [0x8A150056] = (InstallStatus.Failed, "The installer refuses to run with administrator rights (INSTALLER_PROHIBITS_ELEVATION): it must run as a normal user, and on this PC it was started elevated."),
+        [0x8A150019] = (InstallStatus.Failed, "This needs administrator rights (COMMAND_REQUIRES_ADMIN)."),
+        [0x8A150008] = (InstallStatus.Failed, "Downloading the installer failed (DOWNLOAD_FAILED)."),
+        [0x8A150113] = (InstallStatus.Failed, "The package doesn't support this system (INSTALL_SYSTEM_NOT_SUPPORTED)."),
+        [0x8A150112] = (InstallStatus.Failed, "winget rejected a parameter of the install (INSTALL_INVALID_PARAMETER)."),
+        [0x8A150016] = (InstallStatus.Failed, "More than one package matches this id (MULTIPLE_APPLICATIONS_FOUND)."),
     };
+
+    /// <summary>What kind of problem a winget exit code shows: who can fix it, as far as the code establishes that (product quality, Phase 1, MQ-13).</summary>
+    public static WingetFailureKind Kind(int exitCode) => (uint)exitCode switch
+    {
+        0 => WingetFailureKind.None,
+        0x8A150014 or 0x8A150016 or 0x8A150010 or 0x8A150113 => WingetFailureKind.Package,
+        0x8A150011 => WingetFailureKind.Package,
+        0x8A150008 or 0x8A150107 => WingetFailureKind.Download,
+        var http when (http & 0xFFFF0000) == 0x80190000 => WingetFailureKind.Download,
+        0x80072EE7 or 0x80072EFD => WingetFailureKind.Download,
+        0x8A150056 or 0x8A150019 or 0x8A15010F => WingetFailureKind.Restriction,
+        0x8A150101 or 0x8A150103 or 0x8A150102 or 0x8A150105 or 0x8A15010A or 0x8A150104 or 0x8A150110 => WingetFailureKind.ThisPc,
+        0x8A15010C or 0x8A150005 => WingetFailureKind.Cancelled,
+        _ => WingetFailureKind.Unknown,
+    };
+
+    /// <summary>
+    /// An HTTP status carried in an HRESULT (facility 0x19, as winget reports a failed download: <c>0x80190194</c> is 404), or <c>null</c>. Windows' own decoding
+    /// (`winget error 0x80190194`: "Not found (404).") says the same.
+    /// </summary>
+    public static int? HttpStatus(int exitCode) => ((uint)exitCode & 0xFFFF0000) == 0x80190000 ? (int)((uint)exitCode & 0xFFFF) : null;
+
 
     /// <summary>
     /// Turns a <c>winget upgrade</c> exit code into an outcome status and a human detail. "No newer version" is not a failure, and success
@@ -181,8 +210,53 @@ public static class WingetOutput
             return (InstallStatus.Succeeded, "Installed.");
         }
 
-        return KnownCodes.TryGetValue((uint)exitCode, out var known)
-            ? (known.Status, $"{known.Detail} ({FormatExitCode(exitCode)})")
-            : (InstallStatus.Failed, $"winget exited with {FormatExitCode(exitCode)}.");
+        if (KnownCodes.TryGetValue((uint)exitCode, out var known))
+        {
+            return (known.Status, $"{known.Detail} ({FormatExitCode(exitCode)})");
+        }
+
+        if (HttpStatus(exitCode) is { } http)
+        {
+            // The server's answer is known; why it answered so isn't. A 404 or 410 most often means winget's catalog points to a file the publisher removed.
+            return (InstallStatus.Failed, http switch
+            {
+                404 or 410 => $"The download server answered HTTP {http}: the installer isn't at the address winget's catalog gives (the catalog entry may be out of date). ({FormatExitCode(exitCode)})",
+                403 => $"The download server refused the download (HTTP 403). ({FormatExitCode(exitCode)})",
+                >= 500 and < 600 => $"The download server had an error (HTTP {http}); try again later. ({FormatExitCode(exitCode)})",
+                _ => $"The download failed with HTTP {http}. ({FormatExitCode(exitCode)})",
+            });
+        }
+
+        return (uint)exitCode switch
+        {
+            0x80072EE7 => (InstallStatus.Failed, $"The download server's name couldn't be resolved (no network, or DNS). ({FormatExitCode(exitCode)})"),
+            0x80072EFD => (InstallStatus.Failed, $"No connection to the download server could be made. ({FormatExitCode(exitCode)})"),
+            _ => (InstallStatus.Failed, $"winget exited with {FormatExitCode(exitCode)}."),
+        };
     }
+}
+
+/// <summary>What kind of problem a winget failure is, as far as its exit code establishes it (product quality, Phase 1, MQ-13).</summary>
+public enum WingetFailureKind
+{
+    /// <summary>No failure.</summary>
+    None,
+
+    /// <summary>The package or winget's catalog entry: no such id, no installer for this PC, a checksum that doesn't match, more than one match.</summary>
+    Package,
+
+    /// <summary>The download: an HTTP error from the server, no connection, a failed download.</summary>
+    Download,
+
+    /// <summary>A rule stopped it: the installer refuses administrator rights, needs them, or a policy blocks it.</summary>
+    Restriction,
+
+    /// <summary>Something on this PC: the app is running, a file is in use, the disk is full, a restart or a dependency is needed.</summary>
+    ThisPc,
+
+    /// <summary>Cancelled.</summary>
+    Cancelled,
+
+    /// <summary>A code Mesura doesn't classify; the hex code is kept.</summary>
+    Unknown,
 }

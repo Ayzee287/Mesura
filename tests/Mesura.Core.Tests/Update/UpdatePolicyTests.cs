@@ -40,6 +40,9 @@ public sealed class UpdatePolicyTests
     [InlineData("1.0", "1.0.0", 0)]
     [InlineData("0.3.0+abc.dirty", "0.3.0", 0)]
     [InlineData("v0.2.0-rc3", "0.2.0-rc3", 0)]
+    [InlineData("1.0.0", "1.1.0-preview.1", -1)]
+    [InlineData("1.1.0-preview.2", "1.1.0-preview.10", -1)]
+    [InlineData("1.1.0-preview.10", "1.1.0", -1)]
     public void Versions_are_ordered_as_semver_orders_them(string a, string b, int expected) =>
         Assert.Equal(expected, Math.Sign(AppVersion.TryParse(a)!.CompareTo(AppVersion.TryParse(b))));
 

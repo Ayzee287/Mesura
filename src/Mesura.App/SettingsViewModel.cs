@@ -41,7 +41,7 @@ public sealed class SettingsViewModel : Observable
             }));
         }
 
-        Channels.First(c => c.Value == _services.Settings.UpdateChannel).IsSelected = true;
+        Channels.First(c => c.Value == _services.Settings.UpdateChannel).Show();
         foreach (var (code, name) in Loc.Languages)
         {
             Languages.Add(new FilterChoice(code, () => name, chosen =>
@@ -55,7 +55,7 @@ public sealed class SettingsViewModel : Observable
             }));
         }
 
-        Languages.First(l => l.Value == Loc.Instance.Language).IsSelected = true;
+        Languages.First(l => l.Value == Loc.Instance.Language).Show();
         BuildStartupModes();
         OpenHistory = new RelayCommand(() => Note = ShellLauncher.OpenFolder(_services.Store.HistoryFolder) ?? "");
         OpenCatalogs = new RelayCommand(() => Note = ShellLauncher.OpenFolder(CatalogFiles.SharedFolder) ?? "");
@@ -187,7 +187,7 @@ public sealed class SettingsViewModel : Observable
         }
 
         var current = _services.Settings.EffectiveStartupMode;
-        (StartupModes.FirstOrDefault(c => c.Value == (blocked && current == "admin" ? "ask" : current)) ?? StartupModes[0]).IsSelected = true;
+        (StartupModes.FirstOrDefault(c => c.Value == (blocked && current == "admin" ? "ask" : current)) ?? StartupModes[0]).Show();
     }
 
     /// <summary>Why administrator mode is unavailable in this install and how to get it (who can change this program folder); empty when the folder is protected.</summary>

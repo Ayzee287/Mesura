@@ -20,16 +20,18 @@ internal static class ProfileCli
 {
     public const string Usage = """
           mesura profile save --out <name.profile.json>
-          mesura profile run --in <profile.json> [--apply]
+          mesura profile run --in <profile.json> [--remove-app <package>]... [--confirm <operation>]... [--apply]
           mesura history list
           mesura history show --id <run id>
         """;
 
     public const string Help = """
         profile save     Reads this PC (read-only) and saves it as a profile: the catalog apps installed
-                         here, the Windows operations applied here, and an export of the supported apps'
-                         settings as <name>.settings.json beside the profile. The same as Save profile in
-                         the app.
+                         here, the Windows operations applied here through Mesura (others that are in place
+                         are named and left out), and an export of the supported apps'
+                         settings as <name>.settings.json beside the profile. An app that was never here
+                         is not saved as removed; the apps Mesura removed here are listed in the file by
+                         name. The app saves the NVIDIA configuration too.
         profile run      Reads a setup profile and previews it: the apps it would install or skip, the
                          settings its config bundle would import and the Windows operations it would
                          apply. A level it names (Mesura Reference, Maximum performance; Maximum when
@@ -40,6 +42,12 @@ internal static class ProfileCli
                          imports the settings (apps that are running are skipped), applies the Windows
                          operations, and records the run. Re-running a profile is safe: done steps are
                          skipped.
+                         It never removes an app on its own: the preview lists the apps that were
+                         removed on the other PC and are installed here, and only those named with
+                         --remove-app (once per app, by package name) are removed. A profile saved by
+                         a Mesura before 1.1 can name services, features, tasks, power, network, boot and
+                         memory settings nobody chose: those are listed and applied only when named with
+                         --confirm (by operation id).
         history list     Lists the recorded runs (installs, imports, Windows changes, profiles), newest
                          first. Read-only.
         history show     Shows one recorded run step by step. Read-only.
@@ -58,6 +66,8 @@ internal static class ProfileCli
 
         string? path = null;
         var apply = false;
+        var removeApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var confirmed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (args is not ["run", ..])
         {
             Console.Error.WriteLine(Usage);
@@ -70,6 +80,12 @@ internal static class ProfileCli
             {
                 case "--in" when i + 1 < args.Length:
                     path = args[++i];
+                    break;
+                case "--confirm" when i + 1 < args.Length:
+                    confirmed.Add(args[++i]);
+                    break;
+                case "--remove-app" when i + 1 < args.Length:
+                    removeApps.Add(args[++i]);
                     break;
                 case "--apply":
                     apply = true;
@@ -107,11 +123,16 @@ internal static class ProfileCli
         var folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
         // A level the profile names is planned for this PC's hardware (0.9), so the hardware is read when it names one or names single operations a level
         // conditions; reading it costs a moment and changes nothing.
-        var hardware = profile.WindowsPresets.Count > 0 || profile.Windows.Count > 0 ? ProfilePlanCli.ReadHardware(reader) : null;
+        var hardware = profile.WindowsPresets.Count > 0 || profile.Windows.Count > 0 || profile.RemovedApps.Count > 0 ? ProfilePlanCli.ReadHardware(reader) : null;
         var plan = ProfileRunner.Plan(profile, folder, catalog, installer, PlanningContext.Reading(windowsCatalog, hardware, reader), new SetupStore());
         var configurator = new WindowsConfigurator(reader, new WindowsWriter(reader.User, reader.Tools as SystemTools));
 
-        Console.WriteLine($"Profile: {profile.Name}{(profile.Description.Length > 0 ? $" - {profile.Description}" : "")}");
+        Console.WriteLine($"Profile: {profile.Name}{(profile.Description.Length > 0 ? $" - {profile.Description}" : "")}{(profile.SavedWith is { } with ? $" (Mesura {with})" : "")}");
+        if (profile.Nvidia is not null)
+        {
+            Console.WriteLine("Its NVIDIA configuration is taken over by the app (Backups > PC setup), not by this command.");
+        }
+
         WriteResolution(plan);
         if (!ProcessUser.Is(reader.User, reader.IsElevated) && (plan.Bundle is not null || plan.BundleError is not null))
         {
@@ -126,6 +147,22 @@ internal static class ProfileCli
         {
             Console.Error.WriteLine(plan.BundleError + " Put a readable settings file beside the profile, then run it again.");
             return Failed;
+        }
+
+        // A name the plan doesn't offer is refused before anything starts, rather than skipped: whoever typed it expects that app to go. One that is already gone is done, so a run can be repeated.
+        var notOffered = removeApps.Where(app => !plan.Removals.Any(r => r.State is RemovalState.CanRemove or RemovalState.NotHere && r.Package.Equals(app, StringComparison.OrdinalIgnoreCase))).ToList();
+        if (notOffered.Count > 0)
+        {
+            Console.Error.WriteLine($"profile: --remove-app {string.Join(", ", notOffered)}: not an app this profile offers to remove here (see its preview). Nothing was changed.");
+            return UsageCode;
+        }
+
+        // One that isn't uncertain here (in place already, or applied anyway) needs no confirmation; one the file doesn't name is a mistake in the command.
+        var notNamed = confirmed.Where(id => !profile.Windows.Contains(id, StringComparer.OrdinalIgnoreCase)).ToList();
+        if (notNamed.Count > 0)
+        {
+            Console.Error.WriteLine($"profile: --confirm {string.Join(", ", notNamed)}: this profile doesn't name it. Nothing was changed.");
+            return UsageCode;
         }
 
         // Two of its Windows operations setting one setting two ways would both be refused at the end of the run, after
@@ -148,7 +185,7 @@ internal static class ProfileCli
                 Console.WriteLine("  winget isn't available, so install state can't be read and nothing can be installed. Install App Installer, then run again.");
             }
 
-            SetupOutput.WritePlan(plan.Apps, skipInstalled: true, plan.InstalledEarlier);
+            SetupOutput.WritePlan(plan.Apps, skipInstalled: true, plan.InstalledEarlier, installer.BlockedHere);
             Console.WriteLine("2. Settings (as they would import right now; apps installed in step 1 may need a first start):");
             if (plan.BundleError is not null)
             {
@@ -175,6 +212,14 @@ internal static class ProfileCli
                 Console.WriteLine(conflictText);
             }
 
+            foreach (var uncertain in plan.Uncertain)
+            {
+                Console.WriteLine($"  {uncertain.Id}: " + (confirmed.Contains(uncertain.Id) ? "will be applied (named with --confirm)"
+                    : $"not applied: an older Mesura saved it without knowing whether anybody chose it; add --confirm {uncertain.Id} to apply it"));
+            }
+
+            Console.WriteLine("4. Apps to remove:");
+            WriteRemovals(plan, removeApps);
             Console.WriteLine(plan.BundleError is null && conflicts.Count == 0
                 ? "Re-run with --apply to run the profile."
                 : "Fix what is named above, then re-run with --apply.");
@@ -189,11 +234,21 @@ internal static class ProfileCli
 
         RecoveryCli.Run(reader);
         Console.WriteLine("Running.");
-        SetupOutput.WritePlan(plan.Apps, skipInstalled: true, plan.InstalledEarlier);
+        SetupOutput.WritePlan(plan.Apps, skipInstalled: true, plan.InstalledEarlier, installer.BlockedHere);
         var run = SetupOutput.WithCancel((progress, token) =>
-            ProfileRunner.Run(plan, installer, new SetupStore(), () => DateTimeOffset.UtcNow, progress, token, configurator));
+            ProfileRunner.Run(plan, installer, new SetupStore(), () => DateTimeOffset.UtcNow, progress, token, configurator, removeApps: removeApps, confirmed: confirmed));
         Write(run);
         SetupOutput.WriteFollowUps(run, catalog);
+        if (plan.Uncertain.Where(o => !confirmed.Contains(o.Id)).Select(o => o.Id).ToList() is { Count: > 0 } notConfirmed)
+        {
+            Console.WriteLine($"Not applied, saved by an older Mesura without knowing whether anybody chose it (--confirm applies it): {string.Join(", ", notConfirmed)}.");
+        }
+
+        if (plan.Removals.Where(r => r.State == RemovalState.CanRemove && !removeApps.Contains(r.Package)).Select(r => r.Package).ToList() is { Count: > 0 } kept)
+        {
+            Console.WriteLine($"Left installed, not named with --remove-app: {string.Join(", ", kept)}.");
+        }
+
         Console.Error.WriteLine(run.ChangedNothing
             ? "Everything in the profile is already in place; nothing needed doing, so nothing was recorded."
             : $"Recorded as history run {run.Id}." + RevertHint(run));
@@ -228,7 +283,7 @@ internal static class ProfileCli
 
         // No outcome is named here, so no level is recorded and the hardware isn't needed to judge one.
         var capture = ProfileRunner.Capture(stem, bundleName, catalog, AppDetectors.Installer(reader.User, reader.IsElevated), windowsCatalog,
-            reader, hardware: null, SetupRun.Stamp(DateTimeOffset.UtcNow), includeSettings: sameUser);
+            reader, hardware: null, SetupRun.Stamp(DateTimeOffset.UtcNow), includeSettings: sameUser, history: new SetupStore(), savedWith: Program.ShortVersion);
         if (!capture.Profile.SelectsAnything)
         {
             Console.Error.WriteLine("Nothing to save: no catalog app is installed, no Windows operation is applied and no app settings were found.");
@@ -249,6 +304,17 @@ internal static class ProfileCli
 
         Console.WriteLine($"Apps ({capture.Profile.Apps.Count}): {string.Join(", ", capture.Profile.Apps).DefaultIfEmpty("none")}");
         Console.WriteLine($"Windows operations ({capture.Profile.Windows.Count}): {string.Join(", ", capture.Profile.Windows).DefaultIfEmpty("none")}");
+        Console.WriteLine($"Apps removed through Mesura ({capture.Profile.RemovedApps.Count}): {string.Join(", ", capture.Profile.RemovedApps).DefaultIfEmpty("none")}");
+        if (capture.NotChosen.Count > 0)
+        {
+            Console.WriteLine($"Not saved, in place but not set with Mesura: {string.Join(", ", capture.NotChosen.Select(o => o.Id))}");
+        }
+
+        if (capture.AppsUnread)
+        {
+            Console.Error.WriteLine("Which apps are installed couldn't be read (winget isn't available), so the profile names none.");
+        }
+
         return Ok;
     }
 
@@ -316,6 +382,27 @@ internal static class ProfileCli
             default:
                 Console.Error.WriteLine(Usage);
                 return args.Length == 0 ? Ok : UsageCode;
+        }
+    }
+
+    /// <summary>The apps the profile names for removal, directly or through a level: offered, kept and why. None goes without its own <c>--remove-app</c>.</summary>
+    private static void WriteRemovals(Mesura.Setup.Windows.Profiles.ProfilePlan plan, HashSet<string> removeApps)
+    {
+        if (plan.Removals.Count == 0)
+        {
+            Console.WriteLine("  (none)");
+        }
+
+        foreach (var removal in plan.Removals)
+        {
+            Console.WriteLine($"  {removal.Package}: " + removal.State switch
+            {
+                RemovalState.CanRemove when removeApps.Contains(removal.Package) => "will be removed (named with --remove-app); its own data on this PC goes with it",
+                RemovalState.CanRemove => $"removed on the other PC, installed here; it stays unless you add --remove-app {removal.Package}",
+                RemovalState.NotHere => "not on this PC",
+                RemovalState.NotSaid => "stays: the profile doesn't say it was removed on the other PC",
+                _ => $"stays: it can't be checked here ({removal.Reason})",
+            });
         }
     }
 

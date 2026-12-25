@@ -292,6 +292,13 @@ public sealed class OptimizeViewModel : Observable, IPageState
         ReopenNvCleanstall = new RelayCommand(Reopen, () => WaitingForDriver && _nvCleanstall is not null);
         ResetComponents = new RelayCommand(UseDefaultConfig, () => !IsDefaultSelection);
         OpenDriverPage = new RelayCommand(() => ShellLauncher.Open(_lookup?.Release?.DetailsUrl is { Length: > 0 } url ? url : NvidiaDriver.DownloadPage));
+        OpenNvCleanstallPage = new RelayCommand(() =>
+        {
+            if (NvCleanstallPage is { } page && ShellLauncher.Open(page) is { } error)
+            {
+                Result.Show(Tone.Warn, Loc.Get("Firmware.CantOpenLink"), technical: error);
+            }
+        }, () => NvCleanstallPage is not null);
 
         if (state.Catalog is { } catalog)
         {
@@ -436,6 +443,15 @@ public sealed class OptimizeViewModel : Observable, IPageState
     public RelayCommand ResetComponents { get; }
 
     public RelayCommand OpenDriverPage { get; }
+
+    /// <summary>Opens NVCleanstall's page at TechPowerUp, its maker (product quality, D-3: Mesura no longer installs it, winget's package being broken).</summary>
+    public RelayCommand OpenNvCleanstallPage { get; }
+
+    /// <summary>Where the user gets NVCleanstall when the catalog says it is installed by hand; <c>null</c> while winget installs it.</summary>
+    private string? NvCleanstallPage => (_services.Apps.Catalog ?? AppCatalog.Default).ById("nvcleanstall") is { Source: AppSource.Manual, Url.Length: > 0 } package ? package.Url : null;
+
+    /// <summary>NVCleanstall isn't here and the setup can't install it: the card says where to get it, and the driver step would stop without it.</summary>
+    public bool NvCleanstallMissing => _toolsRead && _nvCleanstall is null && NvCleanstallPage is not null;
 
     // ---- State ---------------------------------------------------------------------------------------------------------
 
@@ -619,7 +635,8 @@ public sealed class OptimizeViewModel : Observable, IPageState
             : _lookup?.Error is not null ? Loc.Get("Setup.DriverLookupFailed") : "";
 
     public string NvCleanstallState => !_toolsRead ? Loc.Get("State.Checking")
-        : _nvCleanstall is not null ? Loc.Get("Setup.ToolInstalled") : Loc.Get("Setup.ToolWillInstall");
+        : _nvCleanstall is not null ? Loc.Get("Setup.ToolInstalled")
+        : NvCleanstallPage is not null ? Loc.Get("Setup.NvCleanstallByHand") : Loc.Get("Setup.ToolWillInstall");
 
     public string InspectorState => !_toolsRead ? Loc.Get("State.Checking")
         : _inspector is { } inspector
@@ -1133,6 +1150,7 @@ public sealed class OptimizeViewModel : Observable, IPageState
         Raise(nameof(NvidiaLatest));
         Raise(nameof(NvidiaInstalled));
         Raise(nameof(NvCleanstallState));
+        Raise(nameof(NvCleanstallMissing));
         Raise(nameof(InspectorState));
         Raise(nameof(ComponentsName));
         Raise(nameof(IsDefaultSelection));
@@ -1374,6 +1392,15 @@ public sealed class OptimizeViewModel : Observable, IPageState
     {
         var steps = PlannedSteps();
         var rows = Windows.Active ? IncludedRows() : [];
+
+        // Product quality, Phase 2 (MQ-18): when every change chosen needs administrator rights Mesura doesn't have, nothing would be done; say so instead of
+        // running and recording an empty run.
+        if (steps.Count == 1 && steps[0].Kind == StepKind.Windows && rows.Count > 0 && rows.All(r => r.NeedsAdmin))
+        {
+            Result.Show(Tone.Warn, Loc.Get(Loc.AdminKey("Optimize.AllNeedAdmin")));
+            return;
+        }
+
         if (rows.Count > 0 && RunActions.Conflicts(_services, [.. rows.Select(r => r.Operation)]) is { Count: > 0 } conflicts)
         {
             Result.Show(Tone.Danger, Loc.Get("Optimize.Conflict"), string.Join("\n", conflicts));
@@ -1419,6 +1446,11 @@ public sealed class OptimizeViewModel : Observable, IPageState
             }
         }
 
+        if (PreferencesNotice.ConfirmNote(_services.Preferences) is { } unread)
+        {
+            notes.Add(unread);
+        }
+
         if (rows.Count(r => r.NeedsRestart) is var restart and > 0)
         {
             notes.Add(Loc.Plural("Optimize.ConfirmRestart", restart));
@@ -1436,7 +1468,7 @@ public sealed class OptimizeViewModel : Observable, IPageState
 
         if (steps.Any(s => s.Kind == StepKind.NvidiaDriver))
         {
-            notes.Add(Loc.Get("Setup.ConfirmDriverNote"));
+            notes.Add(Loc.Get(NvCleanstallMissing ? "Setup.ConfirmNvCleanstallMissing" : "Setup.ConfirmDriverNote"));
         }
 
         if (configError is not null)
@@ -1464,7 +1496,7 @@ public sealed class OptimizeViewModel : Observable, IPageState
         var nvidia = _summary?.Nvidia is { } gpu && steps.Any(s => s.Kind == StepKind.NvidiaDriver)
             ? NvidiaTarget.From(gpu.Name, gpu.Release ?? "", _lookup?.Release?.Version, CurrentConfig(), _lookup?.Release?.DownloadUrl)
             : null;
-        var setup = PendingSetup.Create(SetupRun.NewId(started, "setup"), SetupRun.Stamp(started), Selected?.Preset.Id,
+        var setup = PendingSetup.Create(_services.Store.NewRunId(started, "setup"), SetupRun.Stamp(started), Selected?.Preset.Id,
             _services.Settings.ConfigureAfterInstall, steps, nvidia);
         if (Selected is { } outcome && steps.Any(s => s.Kind == StepKind.Windows && s.Items.Any(id => outcome.Preset.OperationIds.Contains(id, StringComparer.OrdinalIgnoreCase))))
         {
@@ -1623,12 +1655,20 @@ public sealed class OptimizeViewModel : Observable, IPageState
             technical.Add(saveError);
         }
 
-        var failed = setup.Steps.Count(s => s.State == StepState.Failed);
+        // Product quality Phase 1 (MQ-03, D-5): the finished setup's headline comes from the one verdict Activity also shows (RunFollowUp.Status over the
+        // record), so this page never says "finished" for a run Activity lists as needing attention, waiting on the user or stopped.
+        var followUps = RunFollowUp.For(run, id => id);
         var (tone, title) = setup.Next is { State: StepState.Waiting }
             ? (Tone.Info, Loc.Get("Setup.ResultWaiting"))
             : !setup.Finished ? (Tone.Warn, Loc.Get("Setup.ResultStopped"))
-            : failed > 0 ? (Tone.Warn, Loc.Plural("Setup.ResultPartial", failed))
-            : (Tone.Ok, Loc.Get("Setup.ResultDone"));
+            : RunFollowUp.Status(run) switch
+            {
+                RunStatus.NeedsAttention => (Tone.Warn, Loc.Plural("Setup.ResultPartial", followUps.Count(f => f.Kind == FollowUpKind.Problem))),
+                RunStatus.Stopped => (Tone.Muted, Loc.Get("Setup.ResultStoppedByYou")),
+                RunStatus.Incomplete => (Tone.Warn, Loc.Plural("Setup.ResultWaitingOnYou", followUps.Count(f => f.Kind is FollowUpKind.RunAgain or FollowUpKind.ByHand))),
+                _ when RunActions.FinishKey(run) is { } finish => (Tone.Info, Loc.Format("Setup.ResultFinish", Loc.Get(finish))),
+                _ => (Tone.Ok, Loc.Get("Setup.ResultDone")),
+            };
         Result.Show(tone, title, string.Join("\n", lines.Where(l => l.Length > 0).Distinct()),
             record is not null && setup.Finished && RunActions.CanUndo(run) ? () => _ = UndoAsync(run) : null,
             record is not null ? () => _openActivity(run.Id) : null, string.Join("\n", technical.Where(t => t.Length > 0)));
@@ -1771,6 +1811,7 @@ public sealed class OptimizeViewModel : Observable, IPageState
             return;
         }
 
+        var runId = _pending.RunId;
         try
         {
             SetupWorkflowRunner.Discard(_services.Store);
@@ -1785,6 +1826,24 @@ public sealed class OptimizeViewModel : Observable, IPageState
         _pending = null;
         UpdatePending();
         Rebuild();
+
+        // Product quality Phase 1 (D-5): a discarded setup is said to be stopped by the user, with the steps left undone; Activity shows the same record the same way.
+        SetupRun? record = null;
+        try
+        {
+            record = _services.Store.ReadRunRecord(runId) is { } json ? SetupRun.FromJson(json) : null;
+        }
+        catch (FormatException)
+        {
+            record = null;
+        }
+
+        if (record is not null)
+        {
+            var notDone = record.SetupSteps.Count(s => s.State == StepState.Stopped);
+            Result.Show(Tone.Muted, Loc.Get("Setup.ResultStoppedByYou"), Loc.Plural("Setup.StoppedSteps", notDone), technical: RunActions.TechnicalLines(record),
+                details: () => _openActivity(record.Id));
+        }
     }
 
     private static string Started(PendingSetup setup) =>

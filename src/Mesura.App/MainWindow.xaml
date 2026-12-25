@@ -9,10 +9,11 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
         <!-- The light behind the glass: soft pools on a neutral field, one of which leans toward the pointer (AmbientField, LightField). -->
-        <l:AmbientField Grid.RowSpan="2" />
+        <l:AmbientField Grid.RowSpan="3" />
 
         <!-- Pages: each keeps its state while another is shown, all in one column so they line up. -->
         <Grid x:Name="PageHost" MaxWidth="1320" HorizontalAlignment="Stretch">
@@ -34,7 +35,7 @@
 
         <!-- An update waiting (UpdateViewModel): one quiet card above the dock, never a pop-up. -->
         <l:UpdateCard x:Name="UpdateNotice" HorizontalAlignment="Right" VerticalAlignment="Bottom" Width="320" Margin="0,0,40,10"
-                      Visibility="{Binding HasNoticeOrUpdate, Converter={StaticResource BoolToVisibility}}" />
+                      Visibility="{Binding HasCard, Converter={StaticResource BoolToVisibility}}" />
 
         <!-- 1.0 F0 (F7-03): which experimental switches are on, for as long as any is (MainWindow.xaml.cs). It names them and claims nothing about them; it can't be dismissed. -->
         <Border x:Name="ExperimentalNotice" HorizontalAlignment="Left" VerticalAlignment="Bottom" MaxWidth="780" Margin="40,0,0,10" Padding="12,6" CornerRadius="12"
@@ -46,8 +47,42 @@
             </StackPanel>
         </Border>
 
+        <!-- Mesura's own preferences couldn't be read or saved (PreferencesNotice): on every page, in a row of its own so it covers nothing, for as long as it is so. -->
+        <Border x:Name="PreferencesCard" Grid.Row="1" MaxWidth="1240" Margin="20,6,20,4" Padding="16,12" CornerRadius="14" Background="{StaticResource Popover}" BorderThickness="1"
+                Visibility="{Binding IsShown, Converter={StaticResource BoolToVisibility}}" ToolTip="{Binding Technical}">
+            <Border.Style>
+                <Style TargetType="Border">
+                    <Setter Property="BorderBrush" Value="{StaticResource Warning}" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsDone}" Value="True">
+                            <Setter Property="BorderBrush" Value="{StaticResource Success}" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
+                    <Button Content="{l:T Pref.OpenFolder}" Command="{Binding OpenFolder}" Style="{StaticResource Ghost}" Visibility="{Binding CanOpenFolder, Converter={StaticResource BoolToVisibility}}"
+                            AutomationProperties.AutomationId="PreferencesOpenFolder" />
+                    <Button Content="{l:T Pref.TryAgain}" Command="{Binding TryAgain}" Margin="8,0,0,0" Visibility="{Binding CanTryAgain, Converter={StaticResource BoolToVisibility}}"
+                            AutomationProperties.AutomationId="PreferencesTryAgain" />
+                    <Button Content="{l:T Pref.Repair}" Command="{Binding Repair}" Margin="8,0,0,0" Visibility="{Binding CanRepair, Converter={StaticResource BoolToVisibility}}"
+                            AutomationProperties.AutomationId="PreferencesRepair" />
+                    <Button Content="{StaticResource IconClose}" Command="{Binding Close}" Style="{StaticResource IconButton}" Margin="8,0,0,0" Visibility="{Binding IsDone, Converter={StaticResource BoolToVisibility}}"
+                            AutomationProperties.Name="{l:T Common.Dismiss}" ToolTip="{l:T Common.Dismiss}" />
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center">
+                    <!-- A border has no accessibility element of its own, so the title carries the name of the notice and says it when it changes. -->
+                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.AutomationId="PreferencesNotice" AutomationProperties.Name="{Binding Announcement}"
+                               l:Announce.Serial="{Binding Serial}" />
+                    <TextBlock Text="{Binding Text}" FontSize="12.5" Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                    <TextBlock Text="{Binding Note}" FontSize="12.5" Foreground="{StaticResource Warning}" TextWrapping="Wrap" Margin="0,3,0,0" Visibility="{Binding Note, Converter={StaticResource Presence}}" />
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
         <!-- The command dock: the pages on the left, what the open page can do (its selection and its one primary action) on the right. -->
-        <Grid Grid.Row="1" Margin="20,4,20,18">
+        <Grid Grid.Row="2" Margin="20,4,20,18">
             <l:GlowBorder x:Name="Dock" Style="{StaticResource DockGlass}" MaxWidth="1240">
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -55,7 +90,7 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <!-- One row while the window is wide; below StackBelow (MainWindow.xaml.cs) the pages take the first row and the page's action and the access state the second. -->
+                    <!-- One row while the window is wide; below DockLayout.StackBelow, or when the page's buttons don't fit, the pages take the first row and the page's action and the access state the second. -->
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />

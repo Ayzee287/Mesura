@@ -176,6 +176,22 @@
                                     <StackPanel>
                                         <TextBlock Text="{Binding Title}" Style="{StaticResource Body}" />
                                         <TextBlock Text="{Binding Summary}" Style="{StaticResource Caption}" Margin="0,2,0,0" />
+                                        <!-- What is done only when it is ticked: apps to remove, settings an older Mesura saved without asking. -->
+                                        <ItemsControl ItemsSource="{Binding Choices}" Margin="0,10,0,0" Focusable="False"
+                                                      IsEnabled="{Binding DataContext.Idle, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                      Visibility="{Binding Expanded, Converter={StaticResource BoolToVisibility}}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate DataType="{x:Type l:PlanChoice}">
+                                                    <CheckBox IsChecked="{Binding Ticked}" Margin="0,6" AutomationProperties.Name="{Binding Label}" AutomationProperties.HelpText="{Binding Cost}">
+                                                        <StackPanel>
+                                                            <TextBlock Text="{Binding Label}" Style="{StaticResource Body}" TextWrapping="Wrap" />
+                                                            <TextBlock Text="{Binding Cost}" Style="{StaticResource Caption}" Margin="0,2,0,0" TextWrapping="Wrap" Visibility="{Binding Cost, Converter={StaticResource Presence}}" />
+                                                            <TextBlock Text="{Binding Package}" Style="{StaticResource Mono}" Margin="0,2,0,0" TextWrapping="Wrap" Visibility="{Binding Package, Converter={StaticResource Presence}}" />
+                                                        </StackPanel>
+                                                    </CheckBox>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
                                         <ItemsControl ItemsSource="{Binding Lines}" ItemTemplate="{StaticResource StepLineTemplate}" Margin="0,10,0,0" Focusable="False"
                                                       Visibility="{Binding Expanded, Converter={StaticResource BoolToVisibility}}" />
                                     </StackPanel>

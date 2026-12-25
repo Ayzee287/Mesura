@@ -9,6 +9,8 @@ namespace Mesura.App;
 /// </summary>
 public partial class ConfirmDialog : Window
 {
+    private bool _declined; // the second button was pressed, not Escape
+
     private ConfirmDialog(string title, string message, IReadOnlyList<string> items, string note, string confirm, string? cancel, string? remember = null)
     {
         InitializeComponent();
@@ -38,7 +40,8 @@ public partial class ConfirmDialog : Window
     public static bool? Choose(string title, string message, string primary, string secondary, string remember, out bool remembered, string note = "")
     {
         var dialog = new ConfirmDialog(title, message, [], note, primary, secondary, remember);
-        var result = dialog.ShowOver();
+        dialog.CancelButton.IsCancel = false; // here it is an answer of its own; Escape is none
+        var result = dialog.ShowOver() == true ? true : dialog._declined ? false : (bool?)null;
         remembered = dialog.RememberBox.IsChecked == true && result is not null;
         return result;
     }
@@ -87,7 +90,11 @@ public partial class ConfirmDialog : Window
 
     private void OnOk(object sender, RoutedEventArgs e) => DialogResult = true;
 
-    private void OnCancel(object sender, RoutedEventArgs e) => DialogResult = false;
+    private void OnCancel(object sender, RoutedEventArgs e)
+    {
+        _declined = true;
+        DialogResult = false;
+    }
 
     private void OnKeyDown(object sender, KeyEventArgs e)
     {

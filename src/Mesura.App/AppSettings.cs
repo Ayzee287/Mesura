@@ -1,7 +1,3 @@
-using System.IO;
-using System.Text.Json;
-using Mesura.Setup.Windows;
-
 namespace Mesura.App;
 
 /// <summary>
@@ -25,7 +21,7 @@ public sealed record RecentProfile(
 
 /// <summary>
 /// Mesura's own preferences, kept in <c>%LOCALAPPDATA%\Mesura\Setup\app-settings.json</c> through the setup store (its
-/// one file writer). A missing or unreadable file means the defaults; nothing here is about the PC itself.
+/// one file writer). <see cref="PreferencesFile"/> reads and saves it; nothing here is about the PC itself.
 /// </summary>
 public sealed class AppSettings
 {
@@ -61,8 +57,17 @@ public sealed class AppSettings
     /// <summary>"Remind me later": no update is offered before this time (UTC, ISO 8601).</summary>
     public string? UpdateRemindAfterUtc { get; set; }
 
-    /// <summary>The highest update manifest sequence accepted so far: an older manifest is a replay and is refused.</summary>
+    /// <summary>
+    /// The highest update manifest sequence accepted by 1.0.0 and earlier, one for both channels. Read once to start the per-channel marks below
+    /// (<see cref="Mesura.Core.Update.UpdateMarks.Migrate"/>); no longer raised, and kept as it was so an older copy reads what it wrote.
+    /// </summary>
     public long UpdateHighestSequence { get; set; }
+
+    /// <summary>The highest Stable manifest sequence accepted so far: an older Stable manifest is a replay and is refused (MQ-10: one mark per channel).</summary>
+    public long UpdateHighestSequenceStable { get; set; }
+
+    /// <summary>The highest Preview manifest sequence accepted so far: an older Preview manifest is a replay and is refused.</summary>
+    public long UpdateHighestSequencePreview { get; set; }
 
     /// <summary>When the update server was last reached (UTC, ISO 8601); shown on Settings.</summary>
     public string? LastUpdateCheckUtc { get; set; }
@@ -109,31 +114,12 @@ public sealed class AppSettings
         RecentProfiles = [.. list.Take(RecentLimit)];
     }
 
-    private static readonly JsonSerializerOptions Options = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
-
-    public static AppSettings Load(SetupStore store)
+    /// <summary>A <c>null</c> in the file where there is always a value, or a channel this build doesn't know, means the default.</summary>
+    internal AppSettings WithDefaults()
     {
-        try
-        {
-            return store.ReadAppSettings() is { } json ? JsonSerializer.Deserialize<AppSettings>(json, Options) ?? new AppSettings() : new AppSettings();
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
-        {
-            return new AppSettings();
-        }
-    }
-
-    /// <returns>What went wrong, or <c>null</c> when saved.</returns>
-    public string? Save(SetupStore store)
-    {
-        try
-        {
-            store.WriteAppSettings(JsonSerializer.Serialize(this, Options));
-            return null;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            return e.Message;
-        }
+        UpdateChannel = UpdateChannel is "stable" or "preview" ? UpdateChannel : "stable";
+        ConfigureAfterInstall ??= "defaults";
+        RecentProfiles?.RemoveAll(p => p?.Path is null);
+        return this;
     }
 }

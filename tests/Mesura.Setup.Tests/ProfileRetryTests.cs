@@ -121,10 +121,10 @@ public sealed class ProfileRetryTests : IDisposable
             """, AppCatalog.Default, WindowsCatalog.Default);
     }
 
-    private SetupRun RunOnce(SetupProfile profile, AppInstallService installer, SetupStore store, FakeRegistry pc, SetupStore? history = null)
+    private SetupRun RunOnce(SetupProfile profile, AppInstallService installer, SetupStore store, FakeRegistry pc, SetupStore? history = null, AppCatalog? catalog = null)
     {
         _now = _now.AddMinutes(5); // each run gets its own id
-        var plan = ProfileRunner.Plan(profile, _dir, AppCatalog.Default, installer, TestPlanning.For(pc), history);
+        var plan = ProfileRunner.Plan(profile, _dir, catalog ?? AppCatalog.Default, installer, TestPlanning.For(pc), history);
         return ProfileRunner.Run(plan, installer, store, () => _now, null, CancellationToken.None,
             new WindowsConfigurator(pc, pc), Locate, _ => false);
     }
@@ -191,19 +191,25 @@ public sealed class ProfileRetryTests : IDisposable
         var installer = new AppInstallService(winget);
         var store = new SetupStore(Path.Combine(_dir, "store"));
         var pc = new FakeRegistry();
+        // An app winget installs and can't list, with no detector. Vencord was the catalog's own case until it became a manual entry (2026-12-23); an edited catalog can still hold one.
+        var catalog = AppCatalog.Parse("""
+            { "kind": "Mesura.AppCatalog", "schemaVersion": 2,
+              "apps": [ { "id": "unseen", "wingetId": "Some.Unseen", "name": "Unseen", "category": "Chat", "context": "user", "detectable": false } ], "bundles": [] }
+            """);
         var profile = SetupProfile.Parse("""
-            { "kind": "Mesura.SetupProfile", "schemaVersion": 1, "name": "Vencord", "apps": ["vencord"] }
-            """, AppCatalog.Default, WindowsCatalog.Default);
+            { "kind": "Mesura.SetupProfile", "schemaVersion": 1, "name": "Unseen", "apps": ["unseen"] }
+            """, catalog, WindowsCatalog.Default);
 
-        var first = RunOnce(profile, installer, store, pc, history: store);
-        Assert.Equal(["Vendicated.Vencord"], winget.Ran);           // winget can't list it, so the first run installs it
-        Assert.Equal(InstallStatus.Succeeded, first.Apps.Single().Status);
+        var first = RunOnce(profile, installer, store, pc, history: store, catalog);
+        Assert.Equal(["Some.Unseen"], winget.Ran);           // winget can't list it, so the first run installs it
+        // Product quality Phase 1 (MQ-05): no detector can see it, so winget's exit 0 is recorded as not confirmed, never as installed (was Succeeded).
+        Assert.Equal(InstallStatus.NotConfirmed, first.Apps.Single().Status);
 
-        var plan = ProfileRunner.Plan(profile, _dir, AppCatalog.Default, installer, TestPlanning.Empty, store);
-        Assert.Contains("vencord", plan.InstalledEarlier);
-        var second = RunOnce(profile, installer, store, pc, history: store);
+        var plan = ProfileRunner.Plan(profile, _dir, catalog, installer, TestPlanning.Empty, store);
+        Assert.Contains("unseen", plan.InstalledEarlier);
+        var second = RunOnce(profile, installer, store, pc, history: store, catalog);
 
-        Assert.Equal(["Vendicated.Vencord"], winget.Ran);           // its installer isn't run again
+        Assert.Equal(["Some.Unseen"], winget.Ran);           // its installer isn't run again
         var again = second.Apps.Single();
         Assert.Equal(InstallStatus.AlreadyInstalled, again.Status);
         Assert.Equal(ProfilePlan.EarlierDetail, again.Detail);

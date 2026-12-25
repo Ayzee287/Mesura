@@ -68,7 +68,7 @@
 
         <Grid Grid.Row="1" Margin="36,10,24,6">
             <ListBox x:Name="List" Style="{StaticResource SelectableList}" ItemContainerStyle="{StaticResource CardItem}" ItemTemplate="{StaticResource TweakCard}"
-                     ItemsSource="{Binding View}" KeyDown="OnListKeyDown">
+                     ItemsSource="{Binding View}" PreviewKeyDown="OnListKeyDown">
                 <ListBox.ItemsPanel>
                     <ItemsPanelTemplate>
                         <l:EqualRowsPanel MinColumnWidth="330" MaxColumns="3" />

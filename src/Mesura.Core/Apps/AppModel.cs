@@ -9,7 +9,10 @@ public enum AppSource
     /// <summary>The Microsoft Store (<c>msstore</c>) source.</summary>
     MsStore,
 
-    /// <summary>Not installable through winget; the user follows <see cref="AppPackage.Url"/> by hand.</summary>
+    /// <summary>
+    /// Not installable through winget; the user follows <see cref="AppPackage.Url"/> by hand, or, for a withdrawn entry (<see cref="AppPackage.Withdrawn"/>),
+    /// installs it themselves if they want it: Mesura names no source for it.
+    /// </summary>
     Manual,
 }
 
@@ -85,6 +88,16 @@ public enum InstallState
 /// anything whose uninstall would touch more than the app (Vencord patches Discord). Uninstalling needs Mesura to run as administrator: an MSI
 /// uninstall run without it fails (winget exit 0x8A150030, installer code 1603), so it is never offered without.
 /// </param>
+/// <param name="Withdrawn">
+/// Why Mesura no longer installs this app, or empty. A withdrawn entry stays in the catalog so saved profiles, bundles and history still name it, but it is
+/// a <see cref="AppSource.Manual"/> entry that is not listed: nothing is run for it, and the reason is what an install of it reports (product quality, D-3:
+/// Medal, whose only winget package points at an installer that is gone).
+/// </param>
+/// <param name="ElevationProhibited">
+/// The package's installer refuses to run with an administrator token (its winget manifest says <c>ElevationRequirement: elevationProhibited</c>; winget then exits
+/// <c>0x8A150056</c>). On a PC where the user's own programs run with one (User Account Control off, or the built-in Administrator unfiltered) it can't be installed
+/// through winget at all, and Mesura says so before starting (product quality MQ-03, <see cref="AppInstallService.BlockedHere"/>).
+/// </param>
 public sealed record AppPackage(
     string Id,
     string WingetId,
@@ -101,7 +114,9 @@ public sealed record AppPackage(
     bool InstallLocation = false,
     string? InstallFolder = null,
     bool Upgradable = false,
-    bool Uninstallable = false)
+    bool Uninstallable = false,
+    string Withdrawn = "",
+    bool ElevationProhibited = false)
 {
     /// <summary>The <c>--source</c> argument for this package.</summary>
     public string SourceArgument => Source == AppSource.MsStore ? "msstore" : "winget";
@@ -178,6 +193,19 @@ public enum InstallStatus
 
     /// <summary>winget itself is unavailable, so nothing was attempted.</summary>
     WingetUnavailable,
+
+    /// <summary>
+    /// winget reported success, but the app wasn't found installed afterwards, or couldn't be checked (product quality, Phase 1, MQ-05): an exit code is a claim, not
+    /// proof. Some installers finish in the background, so the app may still appear; until a reading shows it, the install isn't called done.
+    /// </summary>
+    NotConfirmed,
+
+    /// <summary>
+    /// Not started on purpose, because it could not work here (D-106): the installer refuses administrator rights and on this PC every program gets them
+    /// (<see cref="AppInstallService.BlockedHere"/>). Not a failure: the user installs it by hand, and <see cref="InstallOutcome.Detail"/> says why. Records written
+    /// before D-106 keep such an install as <see cref="Failed"/> with the same detail. Added last, so the numbers of the others don't move.
+    /// </summary>
+    Blocked,
 }
 
 /// <summary>The result of attempting one application.</summary>

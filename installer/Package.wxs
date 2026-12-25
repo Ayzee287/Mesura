@@ -79,13 +79,14 @@
     <ui:WixUI Id="WixUI_FeatureTree" />
     <CustomAction Id="LaunchMesura" Directory="INSTALLFOLDER" ExeCommand="&quot;[INSTALLFOLDER]Mesura.exe&quot;" Return="asyncNoWait" Impersonate="yes" />
     <?if $(FailInstall) = 1 ?>
-    <!-- Test builds only (tools\build-installer.ps1 -FailInstall): the install fails after the old version was removed (the major upgrade
-         removes it first) and before the new files are copied, to prove that the Windows Installer puts the previous version back and
-         that the updater reports it. (A failure placed after the product is registered leaves the failed package registered next to the
+    <!-- Test builds only (tools\build-installer.ps1 -FailInstall): the install fails after its files were written over the installed ones
+         (the old version is removed only later: MajorUpgrade is afterInstallExecute) and before it is registered, to prove that the Windows
+         Installer puts the previous files back and that the updater reports it. Until 2026-12-18 it failed before InstallFiles, when no file
+         had been touched, so it proved nothing about the files. (A failure placed after the product is registered leaves the failed package registered next to the
          restored one; that is a Windows Installer property of failing that late, and no step of this installer can fail there.) Never part of a release. -->
     <CustomAction Id="TestFailInstall" Directory="INSTALLFOLDER" ExeCommand="cmd.exe /c exit 7" Execute="deferred" Impersonate="yes" Return="check" />
     <InstallExecuteSequence>
-      <Custom Action="TestFailInstall" Before="InstallFiles" Condition="NOT REMOVE" />
+      <Custom Action="TestFailInstall" After="InstallFiles" Condition="NOT REMOVE" />
     </InstallExecuteSequence>
     <?endif?>
     <UI>

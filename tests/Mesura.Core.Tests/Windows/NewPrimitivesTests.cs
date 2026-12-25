@@ -134,7 +134,26 @@ public sealed class NewPrimitivesTests
 
         Assert.Equal(WindowsOpStatus.Failed, outcome.Status);
         Assert.Contains("can't restore", outcome.Detail, StringComparison.Ordinal);
+        Assert.Equal(WindowsFailure.Unreadable, outcome.Failure); // product quality S-03: said as "couldn't be read", not as a tool error
         Assert.Empty(pc.Writes);
+    }
+
+    [Fact]
+    public void An_undo_whose_tool_setting_reads_nothing_now_says_it_couldnt_be_read_not_that_it_changed()
+    {
+        var op = Catalog(Op("""
+            "system": [ { "kind": "bcd", "name": "useplatformclock", "value": "absent" } ]
+            """)).Operations.Single();
+        var pc = new FakeWindows();
+        pc.System["bcd:useplatformclock"] = "yes";
+        var outcome = new WindowsConfigurator(pc, pc).Apply([op], TestContext.Current.CancellationToken).Single();
+
+        pc.System.Remove("bcd:useplatformclock"); // bcdedit can't be read now (not elevated, or an answer Mesura doesn't read)
+        var undo = new WindowsConfigurator(pc, pc).Revert([outcome]).Single();
+
+        Assert.Equal(WindowsOpStatus.RevertSkipped, undo.Status);
+        Assert.Equal(LeftReason.Unreadable, Assert.Single(undo.Left!).Why);
+        Assert.False(pc.System.ContainsKey("bcd:useplatformclock")); // nothing written
     }
 
     [Theory]

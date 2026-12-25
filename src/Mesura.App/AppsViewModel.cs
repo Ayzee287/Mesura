@@ -110,7 +110,11 @@ internal static class AppWhy
 }
 
 /// <summary>A package Setup's Apps card shows: an app or a customisation, by its own name and icon (<see cref="AppGlyph"/>).</summary>
-public sealed record PlanAppChip(string Name, string Id);
+public sealed record PlanAppChip(string Name, string Id)
+{
+    /// <summary>What assistive technology reads for the chip (a record's own ToString would read out its type and members).</summary>
+    public override string ToString() => Name;
+}
 
 /// <summary>One app in the Apps list: its icon, its state here, whether it is ticked, and its customisations.</summary>
 public sealed class AppItem : Observable
@@ -120,15 +124,26 @@ public sealed class AppItem : Observable
     private InstallState _state = InstallState.Unknown;
     private bool _checking = true;
 
-    public AppItem(AppPackage package, Func<bool> wingetMissing, Func<AppPackage, bool> canDetect, Func<bool>? elevated = null)
+    public AppItem(AppPackage package, Func<bool> wingetMissing, Func<AppPackage, bool> canDetect, Func<bool>? elevated = null, Func<AppPackage, bool>? blockedHere = null)
     {
         Package = package;
         _elevated = elevated ?? (() => false);
+        _blockedHereCheck = blockedHere ?? (_ => false);
         _wingetMissing = wingetMissing;
         Detectable = canDetect(package);
     }
 
     private readonly Func<bool> _elevated;
+    private readonly Func<AppPackage, bool> _blockedHereCheck;
+    private bool? _blockedHere;
+
+    /// <summary>
+    /// Product quality MQ-03: the installer refuses administrator rights and on this PC would get them anyway (User Account Control off), so the app can't be ticked and the
+    /// card says "Install by hand" with the reason, before anything is started. Asked once per card (it reads a token's elevation flag).
+    /// </summary>
+    public bool BlockedHere => _blockedHere ??= Package.ElevationProhibited && _blockedHereCheck(Package);
+
+    private bool NotHere => !_checking && _state != InstallState.Installed && BlockedHere;
 
     public AppPackage Package { get; }
 
@@ -154,7 +169,7 @@ public sealed class AppItem : Observable
     public bool HasDefaults => Port is not null && ConfigDefaults.Has(Port.Id);
 
     /// <summary>Manual entries and installed apps can't be ticked, and nothing installs without winget.</summary>
-    public bool CanSelect => !_checking && Package.Source != AppSource.Manual && !_wingetMissing() && _state != InstallState.Installed;
+    public bool CanSelect => !_checking && Package.Source != AppSource.Manual && !_wingetMissing() && _state != InstallState.Installed && !BlockedHere;
 
     public bool Selected
     {
@@ -174,6 +189,7 @@ public sealed class AppItem : Observable
     {
         InstallState.Installed when UpdateAvailable => Loc.Get("Apps.Update"),
         InstallState.Installed => Loc.Get("Apps.Installed"),
+        _ when NotHere || InstallsByHand => Loc.Get("Apps.NotHere"),
         InstallState.NotInstalled => Loc.Get("Apps.NotInstalled"),
         _ when _wingetMissing() => Loc.Get("Apps.NoWinget"),
         _ => Loc.Get("Apps.Unknown"),
@@ -183,6 +199,8 @@ public sealed class AppItem : Observable
     {
         InstallState.Installed when UpdateAvailable => Tone.Accent,
         InstallState.Installed => Tone.Ok,
+        _ when NotHere => Tone.Warn,
+        _ when InstallsByHand => Tone.Info,
         InstallState.NotInstalled => Tone.Neutral,
         _ => Tone.Warn,
     };
@@ -202,8 +220,18 @@ public sealed class AppItem : Observable
     /// <summary>Whether winget offers a newer version of this installed app (only asked for the apps Mesura updates, so the action never shows for the others).</summary>
     public bool UpdateAvailable => !_checking && _state == InstallState.Installed && _update is { State: UpdateState.Available };
 
-    /// <summary>The state pill is plain text unless it is the Update action (the card draws one or the other).</summary>
-    public bool NoUpdate => !UpdateAvailable;
+    /// <summary>An app the user gets from its own page (Vencord, 2026-12-23) that isn't on this PC: the state pill is the button that opens the page.</summary>
+    public bool InstallsByHand => !_checking && _state != InstallState.Installed && Package.Source == AppSource.Manual && ShellLauncher.CanOpen(Package.Url);
+
+    /// <summary>The state pill is plain text unless it is an action: Update, or the app's own page (the card draws one of them).</summary>
+    public bool PlainState => !UpdateAvailable && !InstallsByHand;
+
+    /// <summary>Why it is left to the user and where the button goes; when its state couldn't be read, that is said first.</summary>
+    public string ByHandTip => (_state == InstallState.Unknown && _reason != UnknownReason.NotDetectable ? AppWhy.Text(_reason) + " " : "")
+        + Loc.Format("Apps.ByHandTip", Name, Uri.TryCreate(Package.Url, UriKind.Absolute, out var page) ? page.Host : Package.Url);
+
+    /// <summary>The name assistive technology reads for the button: the state it shows and the app it is about.</summary>
+    public string ByHandAutomationName => Loc.Format("Apps.ByHandAutomation", Name);
 
     /// <summary>What the update would do, for the tooltip.</summary>
     public string UpdateTip => _update is { InstalledVersion: { } from, AvailableVersion: { } to } ? Loc.Format("Apps.UpdateTip", from, to) : Loc.Get("Apps.UpdateTipPlain");
@@ -217,14 +245,11 @@ public sealed class AppItem : Observable
     public void SetUpdate(UpdateCheck? check)
     {
         _update = check;
-        Raise(nameof(UpdateAvailable));
-        Raise(nameof(UpdateTip));
-        Raise(nameof(UpdateAutomationName));
-        Raise(nameof(UpdateLine));
+        Raise(string.Empty); // the pill's text, colour and kind follow it too, not only the button
     }
 
-    /// <summary>Why the state is "Can't check", in words (a tooltip on the state); empty when it is known.</summary>
-    public string StateWhy => _checking || _state != InstallState.Unknown ? "" : AppWhy.Text(_reason);
+    /// <summary>Why the state is "Can't check" or "Install by hand", in words (a tooltip on the state); empty when it is known.</summary>
+    public string StateWhy => NotHere ? Loc.Format("Apps.ElevatedEverywhere", Name) : _checking || _state != InstallState.Unknown ? "" : AppWhy.Text(_reason);
 
     private UnknownReason _reason;
 
@@ -288,7 +313,7 @@ public sealed class AppsViewModel : Observable, IPageState
         {
             foreach (var package in catalog.Packages.Where(p => p.Listed && p.Customizes.Length == 0))
             {
-                var item = new AppItem(package, () => _wingetMissing, services.Installer.CanDetect, () => services.Reader.IsElevated);
+                var item = new AppItem(package, () => _wingetMissing, services.Installer.CanDetect, () => services.Reader.IsElevated, services.Installer.BlockedHere);
                 item.PropertyChanged += OnItemChanged;
                 foreach (var mod in catalog.Packages.Where(p => p.Customizes.Equals(package.Id, StringComparison.OrdinalIgnoreCase)))
                 {
@@ -316,6 +341,13 @@ public sealed class AppsViewModel : Observable, IPageState
         Refresh = new AsyncCommand(DetectAsync, () => !_busy, Fail);
         Install = new AsyncCommand(InstallAsync, () => !_busy && !_services.Changing && Chosen().Count > 0, Fail);
         UpdateApp = new AsyncCommand<AppItem>(item => UpdateAsync(item is null ? [] : [item]), item => !_busy && !_services.Changing && item?.UpdateAvailable == true, Fail);
+        OpenAppPage = new RelayCommand<AppItem>(item =>
+        {
+            if (item is { InstallsByHand: true } && ShellLauncher.Open(item.Package.Url) is { } failed)
+            {
+                Result.Show(Tone.Warn, Loc.Format("Apps.PageNotOpened", item.Package.Url), technical: failed);
+            }
+        });
         UninstallApp = new AsyncCommand<AppItem>(item => UninstallAsync(item), item => !_busy && !_services.Changing && item?.CanUninstall == true, Fail);
         UpdateAll = new AsyncCommand(() => UpdateAsync([.. Items.Where(i => i.UpdateAvailable)]), () => !_busy && !_services.Changing && UpdatesCount > 0, Fail);
         Cancel = new RelayCommand(() =>
@@ -435,6 +467,9 @@ public sealed class AppsViewModel : Observable, IPageState
 
     /// <summary>Updates one app through winget (the button on its card).</summary>
     public AsyncCommand<AppItem> UpdateApp { get; }
+
+    /// <summary>Opens the page of an app the user installs manually (its catalog address, https only); starts nothing else.</summary>
+    public RelayCommand<AppItem> OpenAppPage { get; }
 
     /// <summary>Uninstalls one app through winget (the button on its card); only for the apps Mesura has verified, and only as administrator.</summary>
     public AsyncCommand<AppItem> UninstallApp { get; }
@@ -775,7 +810,7 @@ public sealed class AppsViewModel : Observable, IPageState
                 }
             }, token));
 
-            var runId = SetupRun.NewId(started, "apps-update");
+            var runId = _services.Store.NewRunId(started, "apps-update");
             var run = SetupRun.Create(runId, "apps-update", null, SetupRun.Stamp(started), SetupRun.Stamp(DateTimeOffset.UtcNow), outcomes, []);
             string? recordError = null;
             try
@@ -838,7 +873,7 @@ public sealed class AppsViewModel : Observable, IPageState
                 }
             }, token));
 
-            var runId = SetupRun.NewId(started, "apps-uninstall");
+            var runId = _services.Store.NewRunId(started, "apps-uninstall");
             var run = SetupRun.Create(runId, "apps-uninstall", null, SetupRun.Stamp(started), SetupRun.Stamp(DateTimeOffset.UtcNow), outcomes, []);
             string? recordError = null;
             try
@@ -882,6 +917,7 @@ public sealed class AppsViewModel : Observable, IPageState
         Result.Show(done && !cancelled ? Tone.Ok : Tone.Warn,
             cancelled ? Loc.Format("Apps.UninstallResultCancelled", name)
             : done ? Loc.Format("Apps.UninstallResultDone", name)
+            : outcome.Status == InstallStatus.NotConfirmed ? Loc.Format("Apps.UninstallResultNotConfirmed", name)
             : Loc.Format("Apps.UninstallResultFailed", name),
             string.Join("\n", lines), null, recorded ? () => _openActivity(run.Id) : null, technical);
     }
@@ -890,7 +926,7 @@ public sealed class AppsViewModel : Observable, IPageState
     {
         var outcomes = run.Apps;
         var updated = outcomes.Count(o => o.Status is InstallStatus.Succeeded or InstallStatus.SucceededRebootRequired);
-        var problems = outcomes.Count(o => o.Status is InstallStatus.Failed or InstallStatus.Cancelled or InstallStatus.WingetUnavailable);
+        var problems = outcomes.Count(o => o.Status is InstallStatus.Failed or InstallStatus.Cancelled or InstallStatus.WingetUnavailable or InstallStatus.NotConfirmed);
         var lines = RunActions.FollowUps(_services, run).Select(f => f.Text).ToList();
         var technical = RunActions.TechnicalLines(run);
         if (recordError is not null)
@@ -940,7 +976,7 @@ public sealed class AppsViewModel : Observable, IPageState
     {
         var chosen = Chosen();
         var current = _services.Settings.ConfigureAfterInstall is "saved" or "none" ? _services.Settings.ConfigureAfterInstall : "defaults";
-        var note = Loc.Get("Apps.ConfirmNote") + " " + Loc.Get("Apps.ConfirmKeepsSettings");
+        var note = Loc.Get("Apps.ConfirmNote") + " " + Loc.Get("Apps.ConfirmKeepsSettings") + (PreferencesNotice.ConfirmNote(_services.Preferences) is { } unread ? " " + unread : "");
         var choice = ConfirmDialog.AskChoice(Loc.Plural("Apps.ConfirmTitle", chosen.Count), [.. chosen.Select(p => p.Name)], ConfigChoices(chosen, current), note, Loc.Get("Apps.Install"));
         if (choice is null)
         {
@@ -964,7 +1000,7 @@ public sealed class AppsViewModel : Observable, IPageState
         {
             var started = DateTimeOffset.UtcNow;
             var token = _cancel.Token;
-            var setup = PendingSetup.Create(SetupRun.NewId(started, "apps-install"), SetupRun.Stamp(started), null, choice,
+            var setup = PendingSetup.Create(_services.Store.NewRunId(started, "apps-install"), SetupRun.Stamp(started), null, choice,
                 [new SetupStep(StepKind.Apps, [.. chosen.Select(p => p.Id)])], null);
 
             // The same engine as Setup, with only its apps step; an unfinished setup from Setup is left as it is.
@@ -1008,7 +1044,7 @@ public sealed class AppsViewModel : Observable, IPageState
         var run = sitting.Run;
         var outcomes = run.Apps;
         var installed = outcomes.Count(o => o.Status is InstallStatus.Succeeded or InstallStatus.SucceededRebootRequired);
-        var problems = outcomes.Count(o => o.Status is InstallStatus.Failed or InstallStatus.Cancelled or InstallStatus.WingetUnavailable);
+        var problems = outcomes.Count(o => o.Status is InstallStatus.Failed or InstallStatus.Cancelled or InstallStatus.WingetUnavailable or InstallStatus.NotConfirmed);
         var already = outcomes.Where(o => o.Status == InstallStatus.AlreadyInstalled).Select(o => RunActions.AppName(_services, o.AppId)).ToList();
         var lines = new List<string>();
         lines.AddRange(run.Config.Where(c => c.Status == ConfigImportStatus.Applied && c.Applied.Count > 0)
@@ -1030,7 +1066,9 @@ public sealed class AppsViewModel : Observable, IPageState
         // A set-up that failed or waited for a running app is a problem too, not only a failed install.
         var setupProblems = run.Config.Count(c => c.Status is ConfigImportStatus.Failed or ConfigImportStatus.SkippedAppRunning);
         var recorded = sitting.RecordError is null && _services.Store.ReadRunRecord(run.Id) is not null;
-        Result.Show(problems > 0 || setupProblems > 0 || cancelled ? Tone.Warn : Tone.Ok,
+        // D-106: an app not started here (installed by hand) isn't a problem, but the result doesn't read as all done either.
+        var byHand = outcomes.Any(o => o.Status == InstallStatus.Blocked);
+        Result.Show(problems > 0 || setupProblems > 0 || cancelled || byHand ? Tone.Warn : Tone.Ok,
             cancelled ? Loc.Format("Apps.ResultCancelled", installed, outcomes.Count)
             : problems > 0 ? Loc.Format("Apps.ResultPartial", installed, problems)
             : installed == 0 && already.Count > 0 ? Loc.Get("Apps.ResultNothingNew")

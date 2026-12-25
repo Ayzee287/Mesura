@@ -1,0 +1,195 @@
+# The Windows operations of the published Mesura 1.0.0 (commit f6fc018), by id, and which of them remove apps. A PC setup that names any other id is refused by 1.0.0.
+ai.click-to-do-off
+appearance.menu-show-delay-off
+apps.remove-3d-viewer appx
+apps.remove-bing-news appx
+apps.remove-bing-search appx
+apps.remove-bing-weather appx
+apps.remove-clipchamp appx
+apps.remove-copilot-app appx
+apps.remove-cortana appx
+apps.remove-dev-home appx
+apps.remove-edge-game-assist appx
+apps.remove-family appx
+apps.remove-feedback-hub appx
+apps.remove-game-bar appx
+apps.remove-get-help appx
+apps.remove-maps appx
+apps.remove-media-player appx
+apps.remove-mixed-reality appx
+apps.remove-mobile-plans appx
+apps.remove-movies-tv appx
+apps.remove-office-hub appx
+apps.remove-onenote appx
+apps.remove-outlook-new appx
+apps.remove-people appx
+apps.remove-phone-link appx
+apps.remove-photos appx
+apps.remove-power-automate appx
+apps.remove-promoted-games appx
+apps.remove-promoted-social appx
+apps.remove-promoted-streaming appx
+apps.remove-quick-assist appx
+apps.remove-skype appx
+apps.remove-solitaire appx
+apps.remove-sticky-notes appx
+apps.remove-teams appx
+apps.remove-tips appx
+apps.remove-todo appx
+apps.remove-xbox-app appx
+audio.no-ducking
+copilot.off
+cpu.core-parking-off
+cpu.dynamic-tick-default
+cpu.hybrid-prefer-performance-cores
+cpu.platform-clock-default
+cpu.win32-priority-separation-default
+display.graphics-defaults
+display.windowed-optimizations-on
+display.windows-vrr-on
+dwm.window-animations-off
+edge.diagnostic-data-required
+edge.no-background-mode
+edge.no-startup-boost
+explorer.autoplay-off
+explorer.classic-context-menu
+explorer.show-extensions
+features.legacy-media-off
+features.powershell-v2-off
+features.recall-off
+features.virtual-machine-platform-off
+features.xps-off
+gaming.background-recording-off
+gaming.controller-game-bar-off
+gaming.game-mode-on
+gaming.game-recording-policy-off
+gpu.amd-anti-lag-on
+gpu.amd-freesync-on
+gpu.amd-frtc-vrr-cap
+gpu.amd-sam-on
+gpu.hardware-scheduling-on
+gpu.nvidia-low-latency-on
+gpu.nvidia-power-max
+gpu.nvidia-shader-cache-unlimited
+gpu.nvidia-vrr-set
+input.accessibility-shortcuts-off
+input.pointer-precision-off
+lockscreen.no-spotlight-ads
+manual.chipset-driver
+manual.gpu-driver-ddu
+manual.nvidia-clean-driver
+manual.nvidia-profile-inspector
+manual.restore-tcp-autotuning
+manual.vrr-sync-setup
+memory.compression-off
+memory.keep-kernel-in-ram
+network.adapter-eee-off
+network.adapter-file-sharing-off
+network.adapter-interrupt-moderation-off
+network.adapter-lldp-off
+network.adapter-lltd-off
+network.adapter-msclient-off
+network.adapter-multiplexor-off
+network.adapter-power-management-off
+network.adapter-receive-buffers-max
+network.adapter-selective-suspend-off
+network.adapter-vendor-power-saving-off
+network.adapter-wifi-mimo-power-save-off
+network.adapter-wifi-roaming-lowest
+network.ipv6-6to4-isatap-off
+network.llmnr-off
+network.netbios-over-tcpip-off
+network.prefer-ipv4
+network.preset-intel-ethernet
+network.preset-intel-wifi
+network.preset-killer-ethernet
+network.preset-realtek-ethernet
+network.preset-realtek-wifi
+network.remote-assistance-off
+network.smb1-off
+network.tcp-heuristics-off
+network.teredo-off
+network.wifi-power-saving-max-performance
+network.wpad-off
+notifications.no-feedback-prompts
+notifications.no-setup-nags
+notifications.no-sync-provider-ads
+notifications.no-tips-and-suggestions
+power.balanced
+power.cpu-epp-performance-ac
+power.cpu-ramp-up-fast-ac
+power.disk-never-off
+power.mesura-balanced-plan
+power.mesura-maximum-plan
+power.nvme-stay-active-ac
+power.pcie-aspm-off
+power.power-throttling-off
+power.sata-link-power-off-ac
+power.usb-keep-awake
+privacy.diagnostic-data-required
+privacy.location-policy-off
+privacy.no-activity-history
+privacy.no-advertising-id
+privacy.no-app-diagnostics
+privacy.no-app-launch-tracking
+privacy.no-background-apps
+privacy.no-cross-device-clipboard
+privacy.no-cross-device-experiences
+privacy.no-error-reporting
+privacy.no-inking-typing-data-upload
+privacy.no-language-list
+privacy.no-online-speech
+privacy.no-settings-sync
+privacy.no-tailored-experiences
+privacy.no-typing-personalization
+repair.ipv6-components
+repair.large-system-cache
+repair.mmcss-responsiveness
+repair.ncsi-active-probing
+repair.prefetcher
+repair.tcp-rsc
+repair.tcp-rss
+repair.threaded-dpc
+search.no-box-suggestions
+search.no-cloud-content
+search.no-highlights-policy
+search.no-location
+security.cpu-mitigations-off
+security.defender-status
+security.firewall-status
+security.hypervisor-off
+security.mark-of-the-web-off
+security.memory-integrity-off
+security.memory-integrity-status
+security.smartscreen-off
+security.smartscreen-status
+security.vbs-off
+services.diagnostic-tracking-off
+services.print-on
+services.print-spooler-off
+services.sens-on
+services.windows-search-off
+start.no-account-notifications
+start.no-recommendations
+suggestions.no-third-party-in-spotlight
+system.fast-startup-off
+system.hibernation-off
+system.long-paths-on
+system.ntfs-8dot3-off
+system.ntfs-last-access-off
+system.onedrive-sync-off
+taskbar.end-task
+taskbar.widgets-policy-off
+tasks.ceip-off
+tasks.feedback-off
+telemetry.application-telemetry-off
+telemetry.ceip-policy-off
+telemetry.inventory-collector-off
+telemetry.limit-diagnostic-logs
+telemetry.limit-dump-collection
+telemetry.onesettings-downloads-off
+updates.driver-search-off
+updates.no-driver-updates
+updates.no-p2p-delivery
+updates.store-auto-download-off
+visual.transparency-off

@@ -53,4 +53,14 @@ function Contexts {
     }
   }
 }
-
+# Windows Sandbox's image gives "Authenticated Users" Modify on the root of C:\ ITSELF (a standard Windows gives it only "create folders" there, and Modify on what is below). Mesura's folder check
+# (ProgramFolderTrust) reads every parent up to the root, so here it rightly says nothing under C:\ is protected, Program Files included. To see the check on a root like a standard Windows has, the
+# disposable sandbox's root is set to the standard form first (this changes only the sandbox, which is thrown away).
+function Set-StandardRoot {
+  $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  icacls 'C:\' /remove:g 'NT AUTHORITY\Authenticated Users' | Out-Null
+  icacls 'C:\' /grant 'NT AUTHORITY\Authenticated Users:(AD)' | Out-Null
+  icacls 'C:\' /grant 'NT AUTHORITY\Authenticated Users:(OI)(CI)(IO)(M)' | Out-Null
+  $ErrorActionPreference = $old
+  Info 'icacls C:\ after making it like a standard Windows root' ((icacls 'C:\' 2>&1 | Out-String).Trim())
+}

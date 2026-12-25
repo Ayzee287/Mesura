@@ -70,7 +70,11 @@ into that folder: if `-Out` points inside it, the script stops with an error. To
 
 Commits happen only on the owner's explicit authorisation, and nothing is pushed automatically.
 
-1. Build and test: `dotnet build Mesura.slnx` then `dotnet test Mesura.slnx --no-build` (all green).
+1. Build and test: `powershell -ExecutionPolicy Bypass -File tools\ci.ps1 -Release` (2026-12-17) builds Debug and Release and runs the four
+   test executables directly in both, one PASS/FAIL line per project, exit 1 on any failure; `-UiNames` adds the accessible-name check in
+   English and Russian (it starts the Debug app with `--no-elevate`; close Mesura first). Skipped tests are expected: in Debug, Setup skips
+   13 GPU tests that count only in Release, 6 that need an elevated process (Sandbox scenario `nvpi-elevated`) and 1 that needs an NVIDIA
+   Profile Inspector sample (`MESURA_NVPI_SAMPLE`); Updating skips 1 that needs elevation.
 2. Publish the review build (above) and sanity-check it: start it, confirm Settings > About shows the expected
    `0.1.0-review (build <commit>)` and the uncommitted-changes note while the tree is still dirty.
 3. Review the diff (`git status`, `git diff`) and group the work into coherent commits — the session report proposes a
@@ -108,7 +112,11 @@ After `tools\publish.ps1` (which writes the portable zip), in order:
 2. `powershell -File tools\make-release.ps1 -Channel preview|stable -Url <https url of the English msi> -NotesEn <file> [-NotesRu <file>]` signs `update-<channel>.json` (see `docs/updates.md`)
    with the key in `%USERPROFILE%\.mesura-release\` and writes `SHA256SUMS.txt` for the installers, the zip and the manifest. `-Local http://127.0.0.1:8099` writes the manifest for a local
    test server instead.
-3. Nothing is uploaded by these scripts. Publishing is a GitHub release made by the owner, with those files attached under exactly those names.
+3. Before anything is uploaded, check the two manifests as a pair (product quality, Phase 3; rules R1–R6 in `docs/updates.md`):
+   `dotnet run --project tools\Mesura.ReleaseTool -c Release -- check --stable <update-stable.json> --preview <update-preview.json> [--candidate <the new one>]`.
+   Exit 4 lists each broken rule. When a Stable release ships, `update-preview.json` must be re-signed to name it too (copies 0.4 to 1.0.0 on
+   Preview read only that file); publishing it is the owner's step.
+4. Nothing is uploaded by these scripts. Publishing is a GitHub release made by the owner, with those files attached under exactly those names.
 
 Since 1.0.0 a release carries one MSI and no portable zip (owner, 2026-12-14): the zip `publish.ps1` writes stays in the build folder and is not attached. A Release build never reads `MESURA_EXPERIMENTAL` (`docs/graphics-1.0.md` §3). The hardware procedures that need a held-back writer run on a validation build, never published: `dotnet publish src\Mesura.Cli -c Release --self-contained -p:MesuraValidationBuild=true -o <folder>` (the same for `src\Mesura.App`).
 

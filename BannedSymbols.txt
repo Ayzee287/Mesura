@@ -247,3 +247,6 @@ M:Mesura.Core.Windows.WindowsConfigurator.Revert(System.Collections.Generic.IEnu
 // Planner Everywhere (0.9, vault D054 and the owner's Phase 1 decisions of 2026-11-25): a preset's whole list is never taken by hand, because a preset that
 // is a level must be planned for the PC's hardware. LevelPlanning.Resolve is the one caller (it takes the list only for presets that are not levels).
 M:Mesura.Core.Windows.WindowsCatalog.Resolve(Mesura.Core.Windows.WindowsPreset);A level is planned for the PC: use LevelPlanning.Resolve or LevelPlanning.Plan (Planner Everywhere, 0.9)
+
+// A run's id names its folder (2026-12-24): two runs of a kind in one second must not share it, so the store, which knows the folders that are there, hands ids out.
+M:Mesura.Core.Setup.SetupRun.NewId(System.DateTimeOffset,System.String);Two runs in one second would share a folder and the first would lose its record and backups: use SetupStore.NewRunId

@@ -174,19 +174,22 @@ public sealed class ProfileRunnerTests : IDisposable
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
+    /// <summary>A winget stand-in that models the PC: an install that exits 0 makes the app listed afterwards (product quality Phase 1 reads it back).</summary>
     private sealed class FakeWinget(params string[] installed) : IWingetRunner
     {
+        private readonly HashSet<string> _installed = [.. installed];
         public List<string> Ran { get; } = [];
 
         public bool IsAvailable() => true;
 
-        public WingetRunResult List(AppPackage package) => installed.Contains(package.WingetId)
+        public WingetRunResult List(AppPackage package) => _installed.Contains(package.WingetId)
             ? new WingetRunResult(true, 0, $"Name Id\n----------\n{package.Name} {package.WingetId}")
             : new WingetRunResult(true, WingetOutput.NoApplicationsFound);
 
         public WingetRunResult Install(AppPackage package, Action<string>? onOutput, CancellationToken cancellationToken)
         {
             Ran.Add(package.WingetId);
+            _installed.Add(package.WingetId);
             return new WingetRunResult(true, 0);
         }
     }

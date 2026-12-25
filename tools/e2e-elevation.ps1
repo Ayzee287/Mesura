@@ -88,7 +88,8 @@ try {
   Check '[4] the choice shown there is the "continue" one (no restart offer)' ([bool]$cont)
   if ($cont) { $cont.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
   $win = Wait-For { $q.Refresh(); if ($q.MainWindowHandle -ne 0) { $q } } 40
-  Start-Sleep 4
+  Start-Sleep 15
+  $q.Refresh(); Check '[4] fifteen seconds after "continue" Mesura still runs' (-not $q.HasExited)
   $anyChoice = @($A::RootElement.FindAll($TS::Children, [System.Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.ProcessId -eq $q.Id } | ForEach-Object { Find-Button $_ $strings.'Start.Restart' } | Where-Object { $_ }).Count
   Check '[4] from a folder the user can write the window opens' ([bool]$win)
   Check '[4] no "restart as administrator" is offered there' ($anyChoice -eq 0)

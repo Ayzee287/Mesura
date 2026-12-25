@@ -9,11 +9,20 @@ public enum RunStatus
     /// <summary>Every step ended well and nothing waits on the user.</summary>
     Succeeded,
 
-    /// <summary>Nothing failed, but some steps wait on the user (start an app once, sign in, elevate) and a re-run does them.</summary>
+    /// <summary>
+    /// Nothing failed, but some steps wait on the user: something a re-run does once the user has acted (start an app once, sign in, elevate), or something
+    /// the user does by hand (an app installed by hand, D-106).
+    /// </summary>
     Incomplete,
 
     /// <summary>Something failed and needs looking at.</summary>
     NeedsAttention,
+
+    /// <summary>
+    /// Product quality, Phase 1 (D-5): the user stopped or discarded it before every step was done. Not a success and not a failure: what was done stays recorded,
+    /// and the steps not done are named.
+    /// </summary>
+    Stopped,
 }
 
 /// <summary>
@@ -31,12 +40,15 @@ public static class StepWords
         InstallStatus.Manual => "manual",
         InstallStatus.Cancelled => "cancelled",
         InstallStatus.WingetUnavailable => "no winget",
+        InstallStatus.NotConfirmed => "not confirmed",
+        InstallStatus.Blocked => "by hand",
         _ => "failed",
     };
 
     /// <summary>
     /// An import's outcome: an app that hasn't created its settings file yet (never started on this PC) or whose account
-    /// hasn't signed in is "waiting", not "failed" and not "already done"; a file that exists but can't be read is "failed".
+    /// hasn't signed in is "waiting", not "failed" and not "already done"; a file that exists but can't be read is "failed";
+    /// files written while the app started are "not confirmed", as an install Windows doesn't show is.
     /// </summary>
     public static string Config(ConfigImportOutcome outcome)
     {
@@ -48,6 +60,7 @@ public static class StepWords
             ConfigImportStatus.Applied => "applied",
             ConfigImportStatus.Unchanged when waiting => "waiting",
             ConfigImportStatus.Unchanged => "already done",
+            ConfigImportStatus.SkippedAppRunning when outcome.NotConfirmed => "not confirmed",
             ConfigImportStatus.SkippedAppRunning => "waiting",
             ConfigImportStatus.ChangedSince => "left as is",
             _ => "failed",
@@ -73,6 +86,7 @@ public static class StepWords
     {
         RunStatus.Succeeded => "succeeded",
         RunStatus.Incomplete => "incomplete",
+        RunStatus.Stopped => "stopped",
         _ => "needs attention",
     };
 }

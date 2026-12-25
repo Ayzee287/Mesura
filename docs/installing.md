@@ -9,7 +9,7 @@
 | Updates | in the app (Settings > Updates), or by running a newer installer | the app downloads the verified installer and opens it |
 | Needs administrator rights | for "For all users of this PC", the recommended choice (Windows asks) | no |
 
-Both are self-contained: no .NET or other runtime is needed on the PC. Windows 10 22H2 (build 19045) or later and Windows 11, x64.
+Both are self-contained: no .NET or other runtime is needed on the PC. They are meant for Windows 10 22H2 (build 19045) or later and Windows 11, x64; Windows 10 is not tested for each release, and neither the installer nor the window checks the version.
 
 ## The installer
 
@@ -30,14 +30,14 @@ Since 1.0 one package holds both languages: its wizard is in Russian when the us
   uninstall leave it as it is, in either scope. Uninstalling removes the program, the shortcuts and the registration only.
 - **Three kinds of files, kept apart (0.5).** The program (`Program Files\Mesura` or the per-user folder): written by the installer, replaced by an update, removed by an uninstall. Each user's settings and data
   (`%LOCALAPPDATA%\Mesura` of that user): written by the app, never by the installer, so installing for all users cannot change or reveal another user's settings, and a second user starts with
-  their own empty ones. Shared data: none exists (no `ProgramData` folder is created); the one thing every user of an all-users install shares is the program itself and its machine-wide registration (`HKLM\Software\Mesura`).
+  their own empty ones. Shared data: the installer creates none. Running as administrator, Mesura keeps NVIDIA profile backups, checked tool copies and driver downloads in `%ProgramData%\MesuraTools` and prepares all-users updates in `%ProgramData%\MesuraUpdates`; only administrators can change them. The one thing every user of an all-users install shares is the program itself and its machine-wide registration (`HKLM\Software\Mesura`).
 - **Silent install:** `msiexec /i Mesura-<version>-x64.msi /qn INSTALLFOLDER="D:\Apps\Mesura" [ALLUSERS=1]`. Add `/l*v install.log` for a log.
 - **Repair / remove:** Apps > Installed apps > Mesura, or `msiexec /x Mesura-<version>-x64.msi`.
 - **Installing over an older version** (or the same one) upgrades in place and keeps the folder you chose before. The new files are installed first and the old product is removed after
-  (`afterInstallExecute`), so a failure leaves the old version in place. The language of the package does not matter (an English installer replaces a Russian one in place; it never installs beside it).
+  (`afterInstallExecute`), so that a failure is meant to leave the old version in place. The language of the package does not matter (an English installer replaces a Russian one in place; it never installs beside it).
   A package whose first three version numbers are older than the installed ones is refused; the fourth (the release candidate number) is ignored by Windows Installer, so going from rc2 back to rc1 is
   not refused by the installer (the updater never offers it).
-- **A failed or cancelled install or update** restores the previous version (or leaves nothing, for a first install). Since rc2 an uninstall after such a failure removes the program folder, the registration and
+- **A failed or cancelled install or update** is meant to restore the previous version (or leave nothing, for a first install). It did in every failure tried in Windows Sandbox (Known limits, below); that is not every way an install can fail. Since rc2 an uninstall after such a failure removes the program folder, the registration and
   the Start menu entry as it should; before rc2 it left them behind. `tools\e2e-installer.ps1` checks this on real packages. Your settings, history and profiles are never part of the package and are never touched.
 - **Files Mesura did not install** (a log or scratch file someone put in the program folder) are not removed by the uninstall, as for any Windows Installer product: the folder then stays with only those files in it.
 
@@ -79,18 +79,19 @@ Run the installer. If the unzipped copy was in `%LOCALAPPDATA%\Programs\Mesura` 
 ## Updating
 
 See `docs/updates.md`. In short: Mesura checks when it starts, shows a card in the sidebar, downloads and verifies on your click, then closes, runs the installer and opens again. If the
-installer cannot finish, Windows Installer restores the previous version.
+installer cannot finish, Windows Installer is meant to put the previous version back; it did in the failures tried in Windows Sandbox (Known limits).
 
 ## Where things are
 
 | What | Where |
 |---|---|
 | Program | `%LOCALAPPDATA%\Programs\Mesura` (per user) or `%ProgramFiles%\Mesura` (all users) |
-| Settings, history, backups | `%LOCALAPPDATA%\Mesura\Setup\` (`app-settings.json`, `history\`) |
+| Settings, history, backups | `%LOCALAPPDATA%\Mesura\Setup\` (`app-settings.json`, its last good copy `app-settings.last-good.json`, `history\`). To go back to Mesura's defaults, exit Mesura and delete both files |
 | Edited catalogs, profiles you saved | `%LOCALAPPDATA%\Mesura\`, and the folders you chose for profiles |
 | Start-up log | `%LOCALAPPDATA%\Mesura\logs\mesura-startup.log` |
 | Staged update, its result and the installer's log | `%LOCALAPPDATA%\Mesura\updates\` |
-| Move all of the above | environment variable `MESURA_DATA_DIR` (for a portable copy that keeps its data beside it, or for tests) |
+| NVIDIA profile backups and checked tools; all-users updates being prepared | `%ProgramData%\MesuraTools\` and `%ProgramData%\MesuraUpdates\` (administrators only; uninstalling leaves them) |
+| Move the data under `%LOCALAPPDATA%` | environment variable `MESURA_DATA_DIR` (for a portable copy that keeps its data beside it, or for tests) |
 
 ## When something goes wrong
 
@@ -103,8 +104,7 @@ installer cannot finish, Windows Installer restores the previous version.
 ## Known limits
 
 - Not Authenticode-signed: SmartScreen / Smart App Control may warn or block the first run. The update signature protects updates, not the first download.
-- Installing for all users and updating an all-users install need administrator rights (one UAC prompt). The wizard's scope page (0.5) was built and the package's tables checked (the pages, the properties it
-  writes, the folders for each scope, ICE validation); its pages were not clicked through for the all-users choice, and a real all-users install, update and uninstall has not been run: that needs a virtual machine or a
-  test PC (`tools\e2e-installer-allusers.ps1`). Going from a per-user copy to an all-users copy (or back) was not run either; see "Two kinds of copy" below.
-- Cancelling the wizard or an install half-way was not clicked through (it is a rollback, like the failure scenarios that were run).
+- Installing for all users and updating an all-users install need administrator rights (one UAC prompt). An all-users install, update and uninstall were run in
+  Windows Sandbox (`tools\e2e-installer-allusers.ps1`), where no prompt appears; the prompt itself, and the wizard's pages clicked through for the all-users choice, were not.
+- A failed update, and cancelling the wizard, a first install and an update half-way, were tried in Windows Sandbox with 1.1.0-preview.1 (2026-12-19), for one user and for all users: nothing was left, or the older version came back byte for byte. Not tried on a real PC.
 - Windows 10 and Windows Home were not available to test on.

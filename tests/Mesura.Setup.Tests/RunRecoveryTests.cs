@@ -164,6 +164,59 @@ public sealed class RunRecoveryTests : IDisposable
         Assert.Equal([Reg("A")], SetupRun.FromJson(store.ReadRunRecord(id)!).WindowsSteps.Single().Changes); // the setup's own record untouched
     }
 
+    /// <summary>A setup keeps one run id over all its sittings, so it can be interrupted more than once: what the first interruption left to undo must outlive the second.</summary>
+    [Fact]
+    public void A_setup_interrupted_twice_keeps_both_interruptions_with_their_own_changes_and_backups()
+    {
+        var store = Store();
+        const string id = "20261125T120000Z-setup";
+        new RunJournalFile(store, id, "setup", Started).Record("op.a", "A", Activation.Immediate, Reg("A"));
+        var first = Assert.Single(Recover(store).Recovered).Record!;
+        new RunJournalFile(store, id, "setup", Started.AddMinutes(10)).Record("op.b", "B", Activation.Immediate, Reg("B"));
+        var second = Assert.Single(Recover(store).Recovered).Record!;
+        new RunJournalFile(store, id, "setup", Started.AddMinutes(20)).Record("op.c", "C", Activation.Immediate, Reg("C"));
+        var third = Assert.Single(Recover(store).Recovered).Record!;
+
+        Assert.Equal([id + "-interrupted", id + "-interrupted-2", id + "-interrupted-3"], new[] { first.Id, second.Id, third.Id });
+        Assert.Equal([Reg("A")], SetupRun.FromJson(store.ReadRunRecord(first.Id)!).WindowsSteps.Single().Changes);
+        Assert.Equal([Reg("B")], SetupRun.FromJson(store.ReadRunRecord(second.Id)!).WindowsSteps.Single().Changes);
+        Assert.Equal([Reg("C")], SetupRun.FromJson(store.ReadRunRecord(third.Id)!).WindowsSteps.Single().Changes);
+        Assert.Equal([third.Id, second.Id, first.Id], store.ListRuns()); // newest first, as undo wants them
+
+        // Each finds the backups of the run it was made from.
+        var backups = Directory.CreateDirectory(Path.Combine(_dir, "history", id, "backups")).FullName;
+        File.WriteAllText(Path.Combine(backups, "brave.json"), "before");
+        Assert.All(new[] { first.Id, second.Id, third.Id }, r => Assert.Equal("before", store.ReadBackup(r, "brave.json")));
+    }
+
+    [Fact]
+    public void The_same_journal_recovered_again_after_a_failure_replaces_its_own_record_and_makes_no_second_one()
+    {
+        var store = Store();
+        const string id = "20261125T120000Z-setup";
+        new RunJournalFile(store, id, "setup", Started).Record("op.a", "A", Activation.Immediate, Reg("A"));
+        var journal = Assert.Single(store.ReadJournals()).Text;
+        Assert.Single(Recover(store).Recovered);
+
+        // Mesura ended after it had written the record and before the journal was removed.
+        File.WriteAllText(Path.Combine(_dir, "history", id, RunJournal.FileName), journal);
+        Assert.Single(Recover(store).Recovered);
+
+        Assert.Equal([id + "-interrupted"], store.ListRuns());
+    }
+
+    [Fact]
+    public void A_damaged_interrupted_record_is_never_written_over()
+    {
+        var store = Store();
+        const string id = "20261125T120000Z-setup";
+        store.WriteRunRecord(id + "-interrupted", "{ half a record");
+        new RunJournalFile(store, id, "setup", Started).Record("op.a", "A", Activation.Immediate, Reg("A"));
+
+        Assert.Equal(id + "-interrupted-2", Assert.Single(Recover(store).Recovered).Record!.Id);
+        Assert.Equal("{ half a record", store.ReadRunRecord(id + "-interrupted"));
+    }
+
     [Fact]
     public void A_check_that_throws_counts_as_cannot_tell_and_keeps_the_change()
     {

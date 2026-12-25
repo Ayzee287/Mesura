@@ -482,6 +482,9 @@ internal static partial class Program
         return null;
     }
 
+    /// <summary>This build's version without the commit.</summary>
+    internal static string ShortVersion => ReadAppInfo().Version;
+
     private static AppInfo ReadAppInfo()
     {
         // The SDK stamps "<version>+<commit>" when the build runs inside the git repository; the build

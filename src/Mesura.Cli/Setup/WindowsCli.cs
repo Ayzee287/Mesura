@@ -330,15 +330,16 @@ internal static class WindowsCli
         }
 
         var started = DateTimeOffset.UtcNow;
-        var runId = SetupRun.NewId(started, "windows-apply");
+        var store = new SetupStore();
+        var runId = store.NewRunId(started, "windows-apply");
         // Ctrl+C stops after the current operation, so what was applied is still recorded and revertible; a crash or a closed console leaves the
         // run's journal, which the next start turns into a record (0.8).
-        var journal = new RunJournalFile(new SetupStore(), runId, "windows-apply", started);
+        var journal = new RunJournalFile(store, runId, "windows-apply", started);
         var outcomes = SetupOutput.WithCancel((_, token) => configurator.Apply(operations, token, journal));
-        var run = SetupRun.Create(runId, "windows-apply", null, SetupRun.Stamp(started), SetupRun.Stamp(DateTimeOffset.UtcNow), [], [], outcomes);
+        var run = SetupRun.Create(runId, "windows-apply", null, SetupRun.Stamp(started), SetupRun.Stamp(DateTimeOffset.UtcNow), [], [], outcomes) with { Stopped = SetupRun.LeftOut(operations, outcomes) ? true : null };
         if (outcomes.Any(o => o.Changes.Count > 0 || !o.Ok))
         {
-            new SetupStore().WriteRunRecord(runId, run.ToJson());
+            store.WriteRunRecord(runId, run.ToJson());
             Console.Error.WriteLine($"Recorded as history run {runId}; undo with 'mesura windows revert --run {runId} --apply'.");
         }
 
@@ -433,25 +434,72 @@ internal static class WindowsCli
             return WriteLockCli.Busy;
         }
 
-        var started = DateTimeOffset.UtcNow;
-        var newId = SetupRun.NewId(started, "windows-revert");
+        var clock = RunClock.After(store, recorded.Id, () => DateTimeOffset.UtcNow);
+        var started = clock();
+        var newId = store.NewRunId(started, "windows-revert");
         _ = TryLoadCatalog(out var trusted, out _);
         var outcomes = new WindowsConfigurator(reader, new WindowsWriter(reader.User, reader.Tools as SystemTools), trusted)
-            .Revert(steps, new RunJournalFile(store, newId, "windows-revert", started));
+            .Revert(steps, new RunJournalFile(store, newId, "windows-revert", started), UndoHistory.Around(recorded, store.ReadRuns()));
         if (outcomes.All(o => o.Status == WindowsOpStatus.RevertSkipped))
         {
-            // The same rule as the app: nothing was put back, so no empty revert is recorded.
+            // The same rule as the app: nothing was put back, so no empty revert is recorded. Product quality, Phase 2: why each was left comes from a reading;
+            // a device that isn't here now or a setting that couldn't be read is said as such, and the run can be reverted again later.
+            if (outcomes.Any(o => o.Left?.Any(l => l.Why is LeftReason.Gone or LeftReason.Unreadable) == true))
+            {
+                Console.WriteLine("Nothing was put back:");
+                foreach (var o in outcomes)
+                {
+                    Console.WriteLine($"  {o.OperationId}: {o.Detail}");
+                }
+
+                return Ok;
+            }
+
             Console.WriteLine("Nothing to revert: every setting this run changed is already back, or was changed since.");
+            foreach (var line in StillInPlace(store, RunUndo.Summary(store, recorded, null), recorded))
+            {
+                Console.WriteLine(line);
+            }
+
             return Ok;
         }
 
-        var run = SetupRun.Create(newId, "windows-revert", null, SetupRun.Stamp(started), SetupRun.Stamp(DateTimeOffset.UtcNow), [], [], outcomes);
+        var run = SetupRun.Create(newId, "windows-revert", null, SetupRun.Stamp(started), SetupRun.Stamp(clock()), [], [], outcomes, undoOf: recorded.Id);
         store.WriteRunRecord(newId, run.ToJson());
         Console.WriteLine("Result:");
         SetupOutput.WriteWindows(outcomes);
         SetupOutput.WriteFollowUps(run);
+        foreach (var line in StillInPlace(store, RunUndo.Summary(store, recorded, run), recorded))
+        {
+            Console.WriteLine(line);
+        }
+
         Console.Error.WriteLine($"Recorded as history run {newId}.");
         return run.Ok ? Ok : Failed;
+    }
+
+    /// <summary>What a revert can't have put back (2026-12-25): settings without an earlier value in the run, app settings (this command reverts Windows settings only), and other entries of the same run.</summary>
+    private static IEnumerable<string> StillInPlace(SetupStore store, UndoSummary summary, SetupRun recorded)
+    {
+        if (RunUndo.Unrecorded(store, recorded))
+        {
+            yield return "More changes of this run are only in its journal, which couldn't be made into a history record yet. They are not put back; Mesura tries again the next time it starts.";
+        }
+
+        if (summary.NoPreviousValue.Count > 0)
+        {
+            yield return $"No earlier value in this run, so left as they are: {string.Join(", ", summary.NoPreviousValue.Select(s => s.OperationId))}. They already held the run's value when it came to them.";
+        }
+
+        if (recorded.Config.Where(c => c.Written.Count > 0).Select(c => c.AppName).Distinct(StringComparer.Ordinal).ToList() is { Count: > 0 } apps)
+        {
+            yield return $"App settings of this run are not put back by this command: {string.Join(", ", apps)}. Undo them in the app, under Activity.";
+        }
+
+        if (summary.OtherEntries > 0)
+        {
+            yield return $"The same run left {summary.OtherEntries} more history entr{(summary.OtherEntries == 1 ? "y" : "ies")} that can still be reverted (see 'history list').";
+        }
     }
 
     private static Dictionary<string, List<string>>? Options(string[] args, out bool apply, out string? error)

@@ -39,13 +39,21 @@ public sealed class ProfileStep(string number, string title, string summary, str
 
     public IReadOnlyList<StepLine> Lines { get; } = lines;
 
-    public bool HasLines => Lines.Count > 0;
+    public bool HasLines => Lines.Count > 0 || Choices.Count > 0;
+
+    /// <summary>What this step does only when the user ticks it; most steps have none.</summary>
+    public IReadOnlyList<PlanChoice> Choices { get; init; } = [];
+
+    public bool HasChoices => Choices.Count > 0;
 
     public bool Expanded
     {
         get => _expanded;
         set => Set(ref _expanded, value);
     }
+
+    /// <summary>What assistive technology reads for the step's list item (otherwise the type name).</summary>
+    public override string ToString() => Title;
 }
 
 /// <summary>A profile Profiles lists: one remembered file, what it holds, when it was used here and how its last restore went.</summary>
@@ -64,6 +72,9 @@ public sealed class RecentProfileItem : Observable
     public RecentProfile Entry { get; }
 
     public string Name => Entry.Name;
+
+    /// <summary>What assistive technology reads for the profile's list item (otherwise the type name).</summary>
+    public override string ToString() => Name;
 
     public string FileName => Path.GetFileName(Entry.Path);
 
@@ -106,17 +117,20 @@ public sealed class RecentProfileItem : Observable
 /// </summary>
 public sealed class ProfilesViewModel : Observable, IPageState
 {
-    private const string SavedOnPrefix = "Saved from a PC by Mesura on ";
     private readonly Services _services;
     private readonly WindowsStateModel? _state;
     private readonly Action<string?> _openActivity;
     private bool _busy;
     private ProfilePlan? _plan;
+    private Mesura.Core.Hardware.HardwareProfile? _hardware;
     private string _folder = "";
     private string _profileFile = "";
     private string _profilePath = "";
     private string _progress = "";
     private bool _waiting;
+    private IReadOnlyList<PlanChoice> _removals = [];
+    private IReadOnlyList<PlanChoice> _uncertain = [];
+    private bool _showsPlan;
     private CancellationTokenSource? _cancel;
     private ProfileCapture? _capture;
 
@@ -194,17 +208,20 @@ public sealed class ProfilesViewModel : Observable, IPageState
     public string ProfileName => _plan?.Profile.Name ?? "";
 
     public string ProfileDetail => _plan is null ? ""
-        : string.Join(" · ", new[] { _profileFile, Description(_plan.Profile.Description) }.Where(s => s.Length > 0));
+        : string.Join(" · ", new[] { _profileFile, Description(_plan.Profile.Description, _plan.Profile.SavedWith) }.Where(s => s.Length > 0));
 
     /// <summary>The opened profile's apps, as icons, and what it holds in one line.</summary>
     public IReadOnlyList<PlanAppChip> ProfileApps => _plan is null ? [] : Chips(_plan.Profile.Apps);
 
     public string ProfileContents => _plan is null ? ""
-        : ContentsLine(_plan.Profile.Apps.Count, _plan.Ports.Count, _plan.Profile.Windows.Count, _plan.Profile.WindowsPresets, _plan.Profile.Nvidia is not null);
+        : ContentsLine(_plan.Profile.Apps.Count, _plan.Ports.Count, SettingsCount(_plan.Profile), _plan.Profile.WindowsPresets, _plan.Profile.Nvidia is not null, _plan.Profile.RemovedApps.Count);
 
     public string RunLabel => _waiting ? Loc.Get("Profiles.RunAgain") : Loc.Get("Profiles.Run");
 
     public bool Running => _cancel is not null;
+
+    /// <summary>The ticks can be changed: not while the setup is being read or run.</summary>
+    public bool Idle => !_busy;
 
     // ---- Save: what the profile will hold, before it is written ------------------------------------------------------
 
@@ -231,8 +248,23 @@ public sealed class ProfilesViewModel : Observable, IPageState
                 capture.Settings.Count > 0
                     ? new(Tone.Ok, Loc.Format("Profiles.HoldsSettings", string.Join(", ", capture.Settings.Select(s => s.Port.AppName))))
                     : new(Tone.Muted, _services.SameUser ? Loc.Get("Profiles.HoldsNoSettings") : Loc.Get("Profiles.SettingsNotSavedOtherUser")),
-                new(profile.WindowsPresets.Count > 0 || profile.Windows.Count > 0 ? Tone.Ok : Tone.Muted, WindowsLine(profile.WindowsPresets, profile.Windows.Count)),
+                new(profile.WindowsPresets.Count > 0 || profile.Windows.Count > 0 ? Tone.Ok : Tone.Muted, WindowsLine(profile.WindowsPresets, SettingsCount(profile))),
             };
+            if (capture.AppsUnread)
+            {
+                lines[0] = new(Tone.Warn, Loc.Get("Profiles.AppsUnread"));
+            }
+
+            if (profile.RemovedApps.Count > 0)
+            {
+                lines.Add(new(Tone.Info, Loc.Format("Profiles.HoldsRemoved", string.Join(", ", profile.RemovedApps.Select(RemovedName)))));
+            }
+
+            if (capture.NotChosen.Count > 0)
+            {
+                lines.Add(new(Tone.Muted, Loc.Format("Profiles.NotChosen", string.Join(", ", capture.NotChosen.Select(Loc.Name)))));
+            }
+
             if (profile.Nvidia is not null)
             {
                 lines.Add(new(Tone.Ok, Loc.Get("Profiles.HoldsNvidia")));
@@ -254,6 +286,7 @@ public sealed class ProfilesViewModel : Observable, IPageState
         private set
         {
             Set(ref _busy, value);
+            Raise(nameof(Idle));
             RaiseCommands();
         }
     }
@@ -263,6 +296,13 @@ public sealed class ProfilesViewModel : Observable, IPageState
     private string AppName(string id) => _services.Apps.Catalog?.ById(id)?.Name ?? id;
 
     private string OpName(string id) => _services.WindowsCatalog.Catalog?.ById(id) is { } op ? Loc.Name(op) : id;
+
+    private WindowsOperation? RemovingEntry(string package) =>
+        _services.WindowsCatalog.Catalog?.Operations.FirstOrDefault(o => o.AppxSettings.Any(a => a.Name.Equals(package, StringComparison.OrdinalIgnoreCase)));
+
+    private string RemovedName(string package) => AppRemovalWords.Name(RemovingEntry(package), package);
+
+    private int SettingsCount(SetupProfile profile) => profile.SettingsBesideLevel(_services.WindowsCatalog.Catalog);
 
     /// <summary>App ids as icon chips, in the order given (unknown ids under their own name).</summary>
     internal IReadOnlyList<PlanAppChip> Chips(IEnumerable<string>? ids) => [.. (ids ?? []).Select(id => new PlanAppChip(AppName(id), id))];
@@ -277,9 +317,14 @@ public sealed class ProfilesViewModel : Observable, IPageState
     }
 
     /// <summary>What a profile holds, in one line: apps, apps' settings, Windows, NVIDIA.</summary>
-    internal string ContentsLine(int apps, int settingsApps, int windows, IReadOnlyList<string>? presets, bool nvidia)
+    internal string ContentsLine(int apps, int settingsApps, int windows, IReadOnlyList<string>? presets, bool nvidia, int removed = 0)
     {
         var parts = new List<string> { Loc.Plural("Profiles.SavedApps", apps), Loc.Plural("Profiles.SavedSettings", settingsApps), WindowsLine(presets ?? [], windows) };
+        if (removed > 0)
+        {
+            parts.Add(Loc.Plural("Profiles.SavedRemoved", removed));
+        }
+
         if (nvidia)
         {
             parts.Add(Loc.Get("Profiles.NvidiaShort"));
@@ -289,9 +334,11 @@ public sealed class ProfilesViewModel : Observable, IPageState
     }
 
     /// <summary>A profile's description in the user's language when Mesura wrote it ("Saved from a PC by Mesura on …").</summary>
-    private static string Description(string description) =>
-        description.StartsWith(SavedOnPrefix, StringComparison.Ordinal) && description.TrimEnd('.').Length > SavedOnPrefix.Length
-            ? Loc.Format("Profiles.SavedOn", RunActions.When(description[SavedOnPrefix.Length..].TrimEnd('.'), dateOnly: true))
+    private static string Description(string description, string? savedWith) =>
+        description.StartsWith(SetupProfile.SavedOnPrefix, StringComparison.Ordinal) && description.TrimEnd('.').Length > SetupProfile.SavedOnPrefix.Length
+            ? savedWith is { } version
+                ? Loc.Format("Profiles.SavedOnWith", version, RunActions.When(description[SetupProfile.SavedOnPrefix.Length..].TrimEnd('.'), dateOnly: true))
+                : Loc.Format("Profiles.SavedOn", RunActions.When(description[SetupProfile.SavedOnPrefix.Length..].TrimEnd('.'), dateOnly: true))
             : description;
 
     private void LoadRecent()
@@ -308,9 +355,30 @@ public sealed class ProfilesViewModel : Observable, IPageState
     private void Remember(string path, SetupProfile profile, string action, int settingsApps, string? runId = null, string? status = null)
     {
         _services.Settings.Remember(new RecentProfile(path, profile.Name, SetupRun.Stamp(DateTimeOffset.UtcNow), action,
-            [.. profile.Apps], settingsApps, profile.Windows.Count, [.. profile.WindowsPresets], profile.Nvidia is not null, runId, status));
+            [.. profile.Apps], settingsApps, SettingsCount(profile), [.. profile.WindowsPresets], profile.Nvidia is not null, runId, status));
         _services.SaveSettings();
         LoadRecent();
+    }
+
+    /// <summary>The NVIDIA configuration a setup of this PC carries; none when the preferences that hold it couldn't be read, because the default one was not chosen by anybody.</summary>
+    internal static Mesura.Core.Nvidia.NvidiaDriverConfig? NvidiaToSave(PreferencesFile preferences, Mesura.Core.Hardware.HardwareProfile? hardware) =>
+        preferences.Knows(nameof(AppSettings.NvidiaConfig)) ? SetupProfile.NvidiaToSave(preferences.Values.NvidiaConfig, hardware) : null;
+
+    /// <summary>What a setup saved now lacks because the preferences that hold it couldn't be read, in the user's words; <c>null</c> when it lacks nothing for that reason.</summary>
+    internal static string? UnreadChoices(PreferencesFile preferences, bool hasLevel, bool hasNvidia, bool hasNvidiaCard)
+    {
+        var lacks = new List<string>();
+        if (!hasLevel && !preferences.Knows(nameof(AppSettings.Outcome)))
+        {
+            lacks.Add(Loc.Get("Profiles.UnreadLevel"));
+        }
+
+        if (!hasNvidia && hasNvidiaCard && !preferences.Knows(nameof(AppSettings.NvidiaConfig)))
+        {
+            lacks.Add(Loc.Get("Profiles.UnreadNvidia"));
+        }
+
+        return lacks.Count == 0 ? null : string.Join(" ", lacks.Append(Loc.Get("Profiles.UnreadRest")));
     }
 
     /// <summary>Reads this PC (read only) and shows what a profile of it would hold; nothing is written yet.</summary>
@@ -322,6 +390,7 @@ public sealed class ProfilesViewModel : Observable, IPageState
         try
         {
             var outcome = _services.Settings.Outcome;
+            // Preferences that couldn't be read are at their defaults, and those are not this user's choice: the setup leaves them out and says so (2026-12-25).
             // As another account than the signed-in user, the app settings Mesura could read are that account's: the
             // profile is saved without them.
             var withSettings = _services.SameUser;
@@ -332,7 +401,7 @@ public sealed class ProfilesViewModel : Observable, IPageState
                 _services.Reader.Refresh();
                 return ProfileRunner.Capture("my-setup", "my-setup.settings.json", _services.Apps.Catalog!, _services.Installer,
                     _services.WindowsCatalog.Catalog!, _services.Reader, hardware, SetupRun.Stamp(DateTimeOffset.UtcNow), outcome, withSettings,
-                    _services.Settings.NvidiaConfig);
+                    NvidiaToSave(_services.Preferences, hardware), _services.Store, Branding.ShortVersion);
             });
 
             if (!capture.Profile.SelectsAnything)
@@ -343,6 +412,10 @@ public sealed class ProfilesViewModel : Observable, IPageState
 
             _capture = capture;
             RaiseCapture();
+            if (UnreadChoices(_services.Preferences, capture.Profile.WindowsPresets.Count > 0, capture.Profile.Nvidia is not null, hardware?.HasNvidia != false) is { } unread)
+            {
+                Result.Show(Tone.Warn, Loc.Get("Profiles.ChoicesUnread"), unread);
+            }
         }
         finally
         {
@@ -395,14 +468,14 @@ public sealed class ProfilesViewModel : Observable, IPageState
 
                 LocalStore.WriteUserExport(profilePath, Encoding.UTF8.GetBytes(profile.ToJson()));
             });
-            _services.Log($"Profile saved: {profilePath} ({profile.Apps.Count} apps, {capture.Settings.Count} app settings, presets {string.Join(",", profile.WindowsPresets)}, {profile.Windows.Count} settings).");
+            _services.Log($"Profile saved: {profilePath} ({profile.Apps.Count} apps, {capture.Settings.Count} app settings, levels {string.Join(",", profile.WindowsPresets)}, {profile.Windows.Count} settings).");
             Remember(profilePath, profile, "Saved", capture.Settings.Count);
             _capture = null;
             RaiseCapture();
             Result.Show(_services.SameUser ? Tone.Ok : Tone.Warn, Loc.Format("Profiles.Saved", Path.GetFileName(profilePath)),
                 string.Join(Environment.NewLine, new[]
                 {
-                    ContentsLine(profile.Apps.Count, capture.Settings.Count, profile.Windows.Count, profile.WindowsPresets, profile.Nvidia is not null),
+                    ContentsLine(profile.Apps.Count, capture.Settings.Count, SettingsCount(profile), profile.WindowsPresets, profile.Nvidia is not null, profile.RemovedApps.Count),
                     _services.SameUser ? "" : Loc.Get("Profiles.SettingsNotSavedOtherUser"),
                     capture.BundleJson is null ? "" : Loc.Get("Profiles.SavedHint"),
                 }.Where(line => line.Length > 0)));
@@ -453,10 +526,13 @@ public sealed class ProfilesViewModel : Observable, IPageState
                 return (p, sameUser ? ProfileRunner.PreviewConfig(p) : [], p.Windows.Select(op => WindowsEvaluator.Evaluate(op, _services.Reader.ForEvaluationPass())).ToList());
             });
             _plan = plan;
+            _hardware = hardware;
             _folder = folder;
             _profileFile = Path.GetFileName(path);
             _profilePath = Path.GetFullPath(path);
             _waiting = false;
+            _removals = [.. plan.Removals.Where(r => r.State == RemovalState.CanRemove).Select(r => PlanChoice.Remove(r))]; // nothing is ticked until the user ticks it
+            _uncertain = [.. plan.Uncertain.Select(PlanChoice.Apply)];
             var previous = _services.Settings.RecentProfiles?.FirstOrDefault(r => string.Equals(r.Path, _profilePath, StringComparison.OrdinalIgnoreCase));
             Remember(_profilePath, profile, "Opened", plan.Ports.Count, previous?.LastRunId, previous?.LastStatus);
             Preview(plan, config, windows);
@@ -501,12 +577,16 @@ public sealed class ProfilesViewModel : Observable, IPageState
     private void Preview(ProfilePlan plan, IReadOnlyList<ConfigImportOutcome> config, IReadOnlyList<OperationEvaluation> windows)
     {
         Steps.Clear();
+        _showsPlan = true;
 
         var apps = plan.Apps.Select(a => a switch
         {
             _ when plan.InstalledEarlier.Contains(a.Package.Id) => new StepLine(Tone.Ok, Loc.Format("Profiles.InstalledEarlier", a.Package.Name), AppId: a.Package.Id, AppName: a.Package.Name),
-            { Package.Source: AppSource.Manual } => new StepLine(Tone.Info, Loc.Format("Profiles.ByHand", a.Package.Name), AppId: a.Package.Id, AppName: a.Package.Name),
             { State: InstallState.Installed } => new StepLine(Tone.Ok, Loc.Format("Profiles.AlreadyInstalled", a.Package.Name), AppId: a.Package.Id, AppName: a.Package.Name),
+            { Package.Source: AppSource.Manual } => new StepLine(Tone.Info, Loc.Format("Profiles.ByHand", a.Package.Name), AppId: a.Package.Id, AppName: a.Package.Name),
+            // Product quality MQ-03: said in the preview, before anything runs, when the installer refuses administrator rights and would get them here.
+            _ when _services.Installer.BlockedHere(a.Package) => new StepLine(Tone.Warn, Loc.Format("Profiles.ByHand", a.Package.Name) + " · " + Loc.Format("Apps.ElevatedEverywhere", a.Package.Name),
+                AppId: a.Package.Id, AppName: a.Package.Name),
             _ => new StepLine(Tone.Accent, Loc.Format("Profiles.WillInstall", a.Package.Name), AppId: a.Package.Id, AppName: a.Package.Name),
         }).OrderBy(l => l.Tone == Tone.Ok).ToList();
         if (plan.WingetMissing)
@@ -583,10 +663,81 @@ public sealed class ProfilesViewModel : Observable, IPageState
         Steps.Add(new ProfileStep("3", Loc.Get("Profiles.StepWindows"),
             (presets.Count > 0 ? string.Join(", ", presets) + " · " : "") + (toApply == 0 ? Loc.Get("Profiles.NothingToDo") : Loc.Plural("Profiles.ToApply", toApply)),
             toApply == 0 ? Tone.Ok : Tone.Accent, winLines));
+        if (UncertainStep([]) is { } uncertain)
+        {
+            Steps.Add(uncertain);
+        }
+
+        if (RemovalStep(plan, []) is { } removals)
+        {
+            Steps.Add(removals);
+        }
+
         if (NvidiaStep(plan.Profile, adopted: false) is { } nvidia)
         {
             Steps.Add(nvidia);
         }
+
+        // What would change is on the screen without a click: the whole list, before anything is confirmed.
+        foreach (var step in Steps.Where(s => s.HasLines && s.Tone is Tone.Accent or Tone.Warn or Tone.Danger))
+        {
+            step.Expanded = true;
+        }
+    }
+
+    private string StepNumber() => (Steps.Count + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// Settings a file from an older Mesura names though nobody may have chosen them, each with its own tick (<see cref="ProfilePlan.Uncertain"/>); after a run, what became of the ticked ones first.
+    /// <c>null</c> when there are none.
+    /// </summary>
+    private ProfileStep? UncertainStep(IReadOnlyList<StepLine> done)
+    {
+        if (_uncertain.Count == 0 && done.Count == 0)
+        {
+            return null;
+        }
+
+        var summary = string.Join(" · ", new[]
+        {
+            done.Count > 0 ? Counted(Loc.Plural("Profiles.WindowsDone", done.Count(l => l.Tone == Tone.Ok)), done) : "",
+            _uncertain.Count > 0 ? Loc.Plural("Profiles.UncertainOffered", _uncertain.Count) : "",
+        }.Where(part => part.Length > 0));
+        return new ProfileStep(StepNumber(), Loc.Get("Profiles.StepUncertain"), summary, _uncertain.Count > 0 ? Tone.Accent : StepTone(done), done) { Choices = _uncertain, Expanded = true };
+    }
+
+    /// <summary>
+    /// The packaged apps the setup names as a step of their own, never as settings among others: a tick for each that was removed on the other PC and is installed here, and which stay and why.
+    /// After a run, <paramref name="done"/> says what became of the ticked ones. <c>null</c> when the setup names none that matters here.
+    /// </summary>
+    private ProfileStep? RemovalStep(ProfilePlan plan, IReadOnlyList<StepLine> done)
+    {
+        string Names(RemovalState state) => string.Join(", ", plan.Removals.Where(r => r.State == state).Select(r => AppRemovalWords.Name(r.Operation, r.Package)));
+        var lines = done.ToList();
+        lines.AddRange(plan.Removals.Where(r => r.State == RemovalState.CantTell)
+            .Select(r => new StepLine(Tone.Warn, Loc.Format("Profiles.RemovalCantTell", AppRemovalWords.Name(r.Operation, r.Package)), r.Reason)));
+        if (Names(RemovalState.NotSaid) is { Length: > 0 } stay)
+        {
+            lines.Add(new StepLine(Tone.Info, Loc.Format("Profiles.RemovalNotSaid", stay)));
+        }
+
+        if (Names(RemovalState.NotHere) is { Length: > 0 } gone)
+        {
+            lines.Add(new StepLine(Tone.Muted, Loc.Format("Profiles.RemovalNotHere", gone)));
+        }
+
+        if (lines.Count == 0 && _removals.Count == 0)
+        {
+            return null;
+        }
+
+        var tone = _removals.Count > 0 ? Tone.Accent : lines.Any(l => l.Tone == Tone.Danger) ? Tone.Danger : lines.Any(l => l.Tone == Tone.Warn) ? Tone.Warn : done.Count > 0 ? Tone.Ok : Tone.Muted;
+        var summary = string.Join(" · ", new[]
+        {
+            done.Count > 0 ? Counted(Loc.Plural("Profiles.RemovalsDone", done.Count(l => l.Tone == Tone.Ok)), done) : "",
+            _removals.Count > 0 ? Loc.Plural("Profiles.RemovalsOffered", _removals.Count) : "",
+        }.Where(part => part.Length > 0));
+        return new ProfileStep(StepNumber(), Loc.Get("Profiles.StepRemovals"), summary.Length > 0 ? summary : Loc.Get("Profiles.NothingRemoved"), tone, lines) { Choices = _removals, Expanded = true };
     }
 
     /// <summary>
@@ -598,6 +749,12 @@ public sealed class ProfilesViewModel : Observable, IPageState
         if (profile.Nvidia is not { } config)
         {
             return null;
+        }
+
+        if (!profile.NvidiaApplies(_hardware))
+        {
+            return new ProfileStep((Steps.Count + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), Loc.Get("Profiles.StepNvidia"),
+                Loc.Get("Profiles.NvidiaNotHere"), Tone.Muted, []);
         }
 
         var lines = new List<StepLine>
@@ -625,10 +782,26 @@ public sealed class ProfilesViewModel : Observable, IPageState
             return;
         }
 
+        // Exactly what is ticked now: the run gets these lists and does nothing else of the kind, whatever the plan made a moment later says.
+        var alsoApply = _uncertain.Where(c => c.Ticked).ToList();
+        var confirmed = alsoApply.Select(c => c.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var ticked = _removals.Where(c => c.Ticked).ToList();
+        var removeApps = ticked.Select(c => c.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // Beside each step, how much of it there is to do, as the plan on the page says; after a run the page shows what was done, so only the steps' names.
+        string[] titles = [Loc.Get("Profiles.StepApps"), Loc.Get("Profiles.StepSettings"), Loc.Get("Profiles.StepWindows")];
+        var steps = titles.Select((title, i) => _showsPlan && i < Steps.Count ? $"{title} · {Steps[i].Summary}" : title);
+
         // 1.0 F2 (F2-01, OD-1): the same line Optimize's confirmation has, from the latest reading of these entries.
         var outside = _state is null ? null : RunActions.OutsideValueNote(plan.Windows.Select(op => _state.Row(op.Id)).OfType<SettingRow>());
         if (!ConfirmDialog.Ask(Loc.Format("Profiles.ConfirmTitle", plan.Profile.Name), Loc.Get("Profiles.ConfirmMessage"),
-                [Loc.Get("Profiles.StepApps"), Loc.Get("Profiles.StepSettings"), Loc.Get("Profiles.StepWindows")], outside is null ? Loc.Get("Profiles.ConfirmNote") : $"{Loc.Get("Profiles.ConfirmNote")} {outside}",
+                [.. steps, .. alsoApply.Select(c => c.Label), .. ticked.Select(c => c.Label)],
+                string.Join(" ", new[]
+                {
+                    ticked.Count > 0 ? Loc.Get("Profiles.RemovalNote") : _removals.Count > 0 ? Loc.Get("Profiles.NoneTicked") : "",
+                    Loc.Get("Profiles.ConfirmNote"),
+                    outside ?? "",
+                }.Where(note => note.Length > 0)),
                 Loc.Get("Profiles.Run")))
         {
             return;
@@ -645,6 +818,7 @@ public sealed class ProfilesViewModel : Observable, IPageState
             var folder = _folder;
             var settingsSkipped = !_services.SameUser && (plan.Bundle is not null || plan.BundleError is not null);
             var hardware = await HardwareAsync();
+            _hardware = hardware;
             var result = await Task.Run<(SetupRun Run, ProfilePlan Plan)?>(() =>
             {
                 // Plan again from the PC as it is now, so a second run skips what the first one did.
@@ -667,7 +841,7 @@ public sealed class ProfilesViewModel : Observable, IPageState
                     // winget's own lines (English) go to the session log; the page says which app is being installed.
                     _services.Log($"  [{package.Name}] {line.Trim()}");
                     System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => Progress = Loc.Format("Profiles.Installing", package.Name));
-                }, token, _services.Windows, record: false);
+                }, token, _services.Windows, record: false, removeApps: removeApps, confirmed: confirmed);
                 return (ran, fresh);
             });
             if (result is not { } done)
@@ -679,7 +853,7 @@ public sealed class ProfilesViewModel : Observable, IPageState
             var run = done.Run;
 
             // The profile's NVIDIA configuration becomes this PC's (the NVIDIA steps run from Setup).
-            if (plan.Profile.Nvidia is { } nvidia && !token.IsCancellationRequested)
+            if (plan.Profile.Nvidia is { } nvidia && plan.Profile.NvidiaApplies(hardware) && !token.IsCancellationRequested)
             {
                 _services.Settings.NvidiaConfig = nvidia;
                 _services.SaveSettings();
@@ -700,14 +874,14 @@ public sealed class ProfilesViewModel : Observable, IPageState
             }
 
             var status = RunFollowUp.Status(run);
-            _waiting = status == RunStatus.Incomplete;
+            _waiting = status is RunStatus.Incomplete or RunStatus.NeedsAttention or RunStatus.Stopped;
             if (_profilePath.Length > 0)
             {
                 // Profiles lists the profile with how its last restore here went.
                 Remember(_profilePath, plan.Profile, "Restored", done.Plan.Ports.Count, run.ChangedNothing ? null : run.Id, status.ToString());
             }
 
-            Outcome(run, followUps, done.Plan, token.IsCancellationRequested, settingsSkipped);
+            Outcome(run, followUps, done.Plan, token.IsCancellationRequested, settingsSkipped, removeApps, confirmed);
             if (run.ChangedNothing && !token.IsCancellationRequested)
             {
                 // With the settings step skipped, "everything is in place" would claim settings nobody checked.
@@ -717,7 +891,7 @@ public sealed class ProfilesViewModel : Observable, IPageState
             }
 
             var finish = status == RunStatus.Succeeded ? RunActions.FinishKey(run) : null;
-            Result.Show(status switch { RunStatus.Succeeded => finish is null ? Tone.Ok : Tone.Info, RunStatus.Incomplete => Tone.Warn, _ => Tone.Danger },
+            Result.Show(status switch { RunStatus.Succeeded => finish is null ? Tone.Ok : Tone.Info, RunStatus.Incomplete or RunStatus.Stopped => Tone.Warn, _ => Tone.Danger },
                 token.IsCancellationRequested ? Loc.Format("Profiles.Cancelled", plan.Profile.Name)
                 : status == RunStatus.Succeeded ? Loc.Format("Profiles.Done", plan.Profile.Name) + (finish is null ? "" : " · " + Loc.Get(finish))
                 : status == RunStatus.Incomplete ? Loc.Format("Profiles.Waiting", plan.Profile.Name)
@@ -765,12 +939,13 @@ public sealed class ProfilesViewModel : Observable, IPageState
     /// What each step did, in words and in its own colour (a failure or a wait shows on the step, not only inside it),
     /// a step the run never reached says so, then what is left.
     /// </summary>
-    private void Outcome(SetupRun run, IReadOnlyList<(string Tone, string Text)> followUps, ProfilePlan plan, bool cancelled, bool settingsSkipped)
+    private void Outcome(SetupRun run, IReadOnlyList<(string Tone, string Text)> followUps, ProfilePlan plan, bool cancelled, bool settingsSkipped, IReadOnlySet<string> removeApps, IReadOnlySet<string> confirmed)
     {
         Steps.Clear();
+        _showsPlan = false;
 
         var apps = run.Apps.Select(a => new StepLine(Tone.Of(StepWords.Install(a.Status)), $"{AppName(a.AppId)} · {Loc.Get($"Install.{a.Status}")}",
-            a.Status is InstallStatus.Failed or InstallStatus.WingetUnavailable ? a.Detail : null, a.AppId, AppName(a.AppId))).ToList();
+            a.Status is InstallStatus.Failed or InstallStatus.WingetUnavailable or InstallStatus.Blocked ? a.Detail : null, a.AppId, AppName(a.AppId))).ToList();
         var installed = run.Apps.Count(a => a.Status is InstallStatus.Succeeded or InstallStatus.SucceededRebootRequired);
         var appsCancelled = run.Apps.Any(a => a.Status == InstallStatus.Cancelled);
         Steps.Add(new ProfileStep("1", Loc.Get("Profiles.StepApps"), Counted(Loc.Plural("Profiles.AppsDone", installed), apps), StepTone(apps, appsCancelled), apps));
@@ -790,7 +965,7 @@ public sealed class ProfilesViewModel : Observable, IPageState
         }
         else
         {
-            var settings = run.Config.Select(c => new StepLine(Tone.Of(StepWords.Config(c)), RunActions.ConfigLine(c),
+            var settings = run.Config.Select(c => new StepLine(Tone.Of(StepWords.Config(c)), RunActions.ConfigLine(run, c),
                 c.Status == ConfigImportStatus.Failed ? c.Detail : null, c.PortId, c.AppName)).ToList();
             Steps.Add(new ProfileStep("2", Loc.Get("Profiles.StepSettings"),
                 Counted(Loc.Plural("Profiles.SettingsDone", run.Config.Count(c => c.Status == ConfigImportStatus.Applied)), settings), StepTone(settings), settings));
@@ -802,15 +977,38 @@ public sealed class ProfilesViewModel : Observable, IPageState
         }
         else
         {
-            var windows = run.WindowsSteps.Select(w => new StepLine(Tone.Of(StepWords.Windows(w.Status)), $"{OpName(w.OperationId)} · {Loc.Get($"Step.{w.Status}")}")).ToList();
+            var settingSteps = run.WindowsSteps.Where(w => plan.Windows.Any(op => op.Id.Equals(w.OperationId, StringComparison.OrdinalIgnoreCase))).ToList();
+            var windows = settingSteps.Select(w => new StepLine(Tone.Of(StepWords.Windows(w.Status)), $"{OpName(w.OperationId)} · {Loc.Get($"Step.{w.Status}")}")).ToList();
             // A cancelled run stops between Windows settings: the ones it never reached are listed as such.
-            var reached = run.WindowsSteps.Select(w => w.OperationId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var reached = settingSteps.Select(w => w.OperationId).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var notRun = plan.Windows.Where(op => !reached.Contains(op.Id)).Select(op => new StepLine(Tone.Muted, $"{Loc.Name(op)} · {Loc.Get("Profiles.NotRunLine")}")).ToList();
             windows.AddRange(notRun);
             Steps.Add(new ProfileStep("3", Loc.Get("Profiles.StepWindows"),
-                run.WindowsSteps.Count == 0 ? Loc.Get("Profiles.NotRun")
-                : Counted(Loc.Plural("Profiles.WindowsDone", run.WindowsSteps.Count(w => w.Status == WindowsOpStatus.Applied)), windows),
-                run.WindowsSteps.Count == 0 ? Tone.Muted : StepTone(windows, notRun.Count > 0), windows));
+                settingSteps.Count == 0 ? Loc.Get("Profiles.NotRun")
+                : Counted(Loc.Plural("Profiles.WindowsDone", settingSteps.Count(w => w.Status == WindowsOpStatus.Applied)), windows),
+                settingSteps.Count == 0 ? Tone.Muted : StepTone(windows, notRun.Count > 0), windows));
+        }
+
+        var also = plan.Uncertain.Where(op => confirmed.Contains(op.Id)).Select(op => (Operation: op, Step: run.WindowsSteps.FirstOrDefault(w => w.OperationId.Equals(op.Id, StringComparison.OrdinalIgnoreCase)))).ToList();
+        var settled = also.Where(a => a.Step is { Ok: true }).Select(a => a.Operation.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _uncertain = [.. _uncertain.Where(c => !settled.Contains(c.Key))];
+        if (UncertainStep([.. also.Select(a => a.Step is { } step
+                ? new StepLine(Tone.Of(StepWords.Windows(step.Status)), $"{Loc.Name(a.Operation)} · {Loc.Get($"Step.{step.Status}")}", step.Ok ? null : step.Detail)
+                : new StepLine(Tone.Muted, $"{Loc.Name(a.Operation)} · {Loc.Get("Profiles.NotRunLine")}"))]) is { } uncertainStep)
+        {
+            Steps.Add(uncertainStep);
+        }
+
+        // Per app, not per entry: an entry can stand for several apps, and only the ticked ones were asked for.
+        var removals = AppRemoval.Confirmed(plan.Removals, removeApps).SelectMany(op => op.AppxSettings.Select(app => (Operation: op, app.Name,
+            Step: run.WindowsSteps.FirstOrDefault(w => w.OperationId.Equals(op.Id, StringComparison.OrdinalIgnoreCase))))).ToList();
+        var removed = removals.Where(r => r.Step?.Status is WindowsOpStatus.Applied or WindowsOpStatus.AlreadyApplied).Select(r => r.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _removals = [.. _removals.Where(c => !removed.Contains(c.Key))]; // what is still here stays on offer, ticked or not as it was
+        if (RemovalStep(plan, [.. removals.Select(r => r.Step is { } step
+                ? new StepLine(Tone.Of(StepWords.Windows(step.Status)), $"{Loc.Format("Profiles.RemoveThis", AppRemovalWords.Name(r.Operation, r.Name))} · {Loc.Get($"Step.{step.Status}")}", step.Ok ? null : step.Detail)
+                : new StepLine(Tone.Muted, $"{Loc.Format("Profiles.RemoveThis", AppRemovalWords.Name(r.Operation, r.Name))} · {Loc.Get("Profiles.NotRunLine")}"))]) is { } removalStep)
+        {
+            Steps.Add(removalStep);
         }
 
         if (!cancelled && NvidiaStep(plan.Profile, adopted: true) is { } nvidia)

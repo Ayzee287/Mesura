@@ -25,6 +25,41 @@ public sealed class AcceptanceReviewTests : IDisposable
         return path;
     }
 
+    [Fact]
+    public void The_newest_runs_are_the_newest_ones_and_an_unreadable_record_is_left_out()
+    {
+        // The settings waiting for a restart were looked for in the sixty OLDEST runs: ids come newest first.
+        var store = new SetupStore(Path.Combine(_dir, "store"));
+        foreach (var day in new[] { 1, 2, 3 })
+        {
+            store.WriteRunRecord($"2026120{day}T100000Z-windows-apply", SetupRun.Create($"2026120{day}T100000Z-windows-apply", "windows-apply", null, "a", "b", [], []).ToJson());
+        }
+
+        store.WriteRunRecord("20261204T100000Z-windows-apply", "{ damaged");
+
+        Assert.Equal(["20261203T100000Z-windows-apply", "20261202T100000Z-windows-apply", "20261201T100000Z-windows-apply"], store.ReadRuns().Select(r => r.Id));
+        Assert.Equal(["20261203T100000Z-windows-apply"], store.ReadRuns(newest: 2).Select(r => r.Id));
+    }
+
+    [Fact]
+    public void An_NVIDIA_configuration_travels_only_between_PCs_with_an_NVIDIA_card()
+    {
+        var nvidia = TestPlanning.Desktop();
+        var amd = nvidia with { Gpus = [new Mesura.Core.Hardware.GpuProfile("Radeon", Mesura.Core.Hardware.GpuMaker.Amd, 0x1002, 1, "1.0", false)] };
+        var own = Mesura.Core.Nvidia.NvidiaDriverConfig.Normalize(null);
+
+        Assert.NotNull(SetupProfile.NvidiaToSave(null, nvidia));   // the default one is what this PC uses
+        Assert.Null(SetupProfile.NvidiaToSave(own, amd));
+        Assert.Null(SetupProfile.NvidiaToSave(null, hardware: null));
+        Assert.Same(own, SetupProfile.NvidiaToSave(own, hardware: null));
+
+        var setup = SetupProfile.FromMachine("pc", "", [], [], null, nvidia: own);
+        Assert.True(setup.NvidiaApplies(nvidia));
+        Assert.True(setup.NvidiaApplies(null));
+        Assert.False(setup.NvidiaApplies(amd));
+        Assert.False(SetupProfile.FromMachine("pc", "", [], [], null).NvidiaApplies(nvidia));
+    }
+
     private LoadedCatalog<WindowsCatalog> LoadWindows() =>
         CatalogFiles.Load(WindowsCatalog.FileName, WindowsCatalog.Default, WindowsCatalog.Parse, [_dir], WindowsCatalog.OldestUsableSchema); // as CatalogFiles.Windows loads it (1.0)
 

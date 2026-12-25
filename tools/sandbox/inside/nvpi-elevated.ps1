@@ -14,15 +14,7 @@ $hash = (Get-FileHash "$sample\nvidiaProfileInspector.exe" -Algorithm SHA256).Ha
 Check 'the sample is release 3.0.2.1' ($hash -eq '1EBD8129B3C564BF226291FB3344819FD59668066F0C5E03334A69A04A62859E') $hash
 
 foreach ($f in 'C:\', 'C:\ProgramData', 'C:\Program Files') { Info "icacls $f" ((icacls $f 2>&1 | Out-String).Trim()) }
-# Windows Sandbox's image gives "Authenticated Users" Modify on the root of C:\ ITSELF (a standard Windows gives it only "create folders" there, and Modify on what is below). Mesura's folder check
-# (ProgramFolderTrust) reads every parent up to the root, so here it rightly says nothing under C:\ is protected, Program Files included. To see the check on a root like a standard Windows has, the
-# disposable sandbox's root is set to the standard form first (this changes only the sandbox, which is thrown away).
-$old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-icacls 'C:\' /remove:g 'NT AUTHORITY\Authenticated Users' | Out-Null
-icacls 'C:\' /grant 'NT AUTHORITY\Authenticated Users:(AD)' | Out-Null
-icacls 'C:\' /grant 'NT AUTHORITY\Authenticated Users:(OI)(CI)(IO)(M)' | Out-Null
-$ErrorActionPreference = $old
-Info 'icacls C:\ after making it like a standard Windows root' ((icacls 'C:\' 2>&1 | Out-String).Trim())
+Set-StandardRoot
 # Who owns a folder an elevated process creates with an explicit access list and no owner set (what the updater's ProgramDataProtectedFolders did): the account, or the Administrators group?
 $ownerProbe = Join-Path $env:ProgramData ('MesuraOwnerProbe' + [guid]::NewGuid().ToString('N').Substring(0, 6))
 $sec = New-Object System.Security.AccessControl.DirectorySecurity
@@ -48,6 +40,13 @@ $ErrorActionPreference = $old
 Info 'real-Windows tests' $out
 Check 'the real-Windows tests passed, none skipped' (($out -match 'Failed: 0') -and ($out -match 'Skipped: 0') -and ($out -match 'Total: 6'))
 
+# The release check against GitHub's own record (the genuine file and the network; no GPU in it).
+$old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+$outV = & $runner -class 'Mesura.Setup.Tests.GitHubReleaseVerifierTests' 2>&1 | Out-String
+$ErrorActionPreference = $old
+Info 'release verifier' $outV
+Check 'the genuine release is verified against GitHub, not skipped' (($outV -match 'Failed: 0') -and ($outV -match 'Skipped: 0') -and ($outV -match 'Total: [1-9]'))
+
 # the updater's own protected folder, made for real (owner, access list, folder trust)
 $upd = 'C:\Host\packages\tests-updating\Mesura.Updating.Tests.exe'
 if (Test-Path $upd) {
@@ -65,6 +64,7 @@ Copy-Item "$sample\*" $pkg
 $cli = Join-Path 'C:\Host\packages' $packages.cli
 $stdout = 'C:\Host\out\nvpi-check.txt'
 $p = Start-Process $cli -ArgumentList 'setup', 'nvpi-check' -RedirectStandardOutput $stdout -RedirectStandardError 'C:\Host\out\nvpi-check-err.txt' -PassThru -WindowStyle Hidden
+$null = $p.Handle   # without this .NET forgets the exit code of a finished process
 # NVIDIA Profile Inspector cannot read profiles without an NVIDIA GPU: it shows an error and waits, Mesura gives up on it after 90 seconds per attempt and leaves it open for the user (by design)
 if (-not $p.WaitForExit(420000)) { try { $p.Kill() } catch { } ; $check = 'mesura setup nvpi-check did not finish in 7 minutes' } else { $check = '' }
 $check = ($check + "`r`n" + (Get-Content $stdout -Raw -ErrorAction SilentlyContinue) + (Get-Content 'C:\Host\out\nvpi-check-err.txt' -Raw -ErrorAction SilentlyContinue) + "`r`nexit code $($p.ExitCode)").Trim()
@@ -76,4 +76,6 @@ try {
   $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
   $bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height); [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.X, $b.Y, 0, 0, $bmp.Size); $bmp.Save('C:\Host\out\after-nvpi-check.png')
 } catch { }
+# Said in the report so that nobody reads more into it than it holds.
+Say 'NOT COVERED here (no NVIDIA GPU or driver in the sandbox): reading, exporting or importing a real driver profile; a backup put back; the Base Profile writers. They need a PC with an NVIDIA card.'
 Say "== done $(Get-Date -Format s)"

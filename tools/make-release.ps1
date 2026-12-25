@@ -20,6 +20,7 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $current = if ($Build) { $Build } else { Join-Path $repo 'artifacts\current' }
 $info = Get-Content -Raw (Join-Path $current 'build.json') | ConvertFrom-Json
 $version = $info.version
+if ($info.testUpdateKey) { throw "The build in $current trusts the TEST update key (built with -TestUpdateKey, D-105): it is for end-to-end runs and is never released." }
 $msi = Join-Path $current "Mesura-$version-x64.msi"
 $msiRu = Join-Path $current "Mesura-$version-x64-ru.msi"
 if (-not (Test-Path $msi)) { throw "No installer at $msi. Run tools\build-installer.ps1 first." }

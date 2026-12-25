@@ -133,6 +133,20 @@ public sealed partial class LocalizationTests
     }
 
     [Fact]
+    public void An_entry_that_removes_an_app_starts_with_the_words_the_restore_page_takes_off_to_name_the_app()
+    {
+        // Backups names the app itself ("Weather"), taken from the entry that removes it ("Remove Weather").
+        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(Folder, "catalog-ru.json")),
+            new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+        var russian = doc.RootElement.GetProperty("operations");
+        foreach (var operation in WindowsCatalog.Default.Operations.Where(o => o.AppxSettings.Count > 0))
+        {
+            Assert.StartsWith(Strings("en")["Profiles.RemovePrefix"], operation.Name, StringComparison.Ordinal);
+            Assert.StartsWith(Strings("ru")["Profiles.RemovePrefix"], russian.GetProperty(operation.Id).GetProperty("name").GetString(), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public void Every_catalog_entry_preset_and_category_has_its_russian_text()
     {
         using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(Folder, "catalog-ru.json")),
@@ -317,7 +331,15 @@ public sealed partial class LocalizationTests
             .Concat(new[] { "UserUnknown", "ShellUnreachable", "OtherAccount", "Other" }.Select(r => $"Winget.Refused.{r}"))
             .Concat(new[] { "Defaults", "Saved" }.SelectMany(s => new[] { "InPlace", "AppliedNow", "Pending", "NotHere" }.Select(state => $"Config.{s}.{state}")))
             .Concat(new[] { "Saved", "Opened", "Restored" }.Select(a => $"Profiles.Recent{a}"))
-            .Concat(Enum.GetNames<Mesura.Core.Setup.RunStatus>().Select(s => $"Activity.Status.{s}"));
+            .Concat(Enum.GetNames<Mesura.Core.Setup.RunStatus>().Select(s => $"Activity.Status.{s}"))
+            // Product quality Phase 1: the cause of a failed Windows step, every install outcome under each verb, every setup step state, the new winget codes.
+            .Concat(typeof(WindowsFailure).GetFields().Where(f => f.IsLiteral).Select(f => $"FollowUp.StepFailed.{f.GetRawConstantValue()}"))
+            .Concat(Enum.GetNames<InstallStatus>().SelectMany(s => new[] { $"Update.{s}", $"Uninstall.{s}" }))
+            .Concat(Enum.GetNames<Mesura.Core.Setup.StepState>().Select(s => $"Setup.State.{s}"))
+            .Concat(new[] { "8A150056", "8A150019", "8A150008", "8A150113", "8A150112", "8A150016", "Http404", "Http" }.Select(code => $"Winget.{code}"))
+            .Concat(new[] { "Install", "Update", "Uninstall" }.Select(verb => $"FollowUp.{verb}NotConfirmed"))
+            .Concat(new[] { "FollowUp.UndoStepFailed", "FollowUp.UndoStepUnknown", "FollowUp.SetupStopped", "FollowUp.SetupStepPartial", "Setup.ResultStoppedByYou",
+                "Setup.ResultFinish", "Apps.UninstallResultNotConfirmed" });
         Assert.All(keys, key => Assert.True(en.ContainsKey(key) && ru.ContainsKey(key), $"'{key}' is missing"));
     }
 

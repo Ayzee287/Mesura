@@ -438,7 +438,7 @@ public sealed class WindowsConfigurator
                 _writer.SetRegistry(setting.Hive, setting.Path, setting.Name, kind, value);
                 if (!WindowsEvaluator.Matches(_reader.ReadRegistry(setting.Hive, setting.Path, setting.Name), kind, value))
                 {
-                    throw new InvalidOperationException($"Windows didn't keep {setting.Target} (a policy or protection may own it).");
+                    throw new WindowsWriteException($"Windows didn't keep {setting.Target} (a policy or protection may own it).", WindowsFailure.NotKept);
                 }
             }
 
@@ -460,7 +460,7 @@ public sealed class WindowsConfigurator
                 _writer.SetServiceStart(service.Name, (int)service.Start);
                 if (_reader.ReadService(service.Name).Start != (int)service.Start)
                 {
-                    throw new InvalidOperationException($"Windows didn't keep the start type of {service.Name} (it may be protected).");
+                    throw new WindowsWriteException($"Windows didn't keep the start type of {service.Name} (it may be protected).", WindowsFailure.NotKept);
                 }
             }
 
@@ -496,14 +496,14 @@ public sealed class WindowsConfigurator
                 _writer.SetTaskEnabled(task.Path, task.Enabled);
                 if (_reader.ReadTask(task.Path) != wanted)
                 {
-                    throw new InvalidOperationException($"Windows didn't keep {task.Path} {(task.Enabled ? "on" : "off")}.");
+                    throw new WindowsWriteException($"Windows didn't keep {task.Path} {(task.Enabled ? "on" : "off")}.", WindowsFailure.NotKept);
                 }
             }
 
             foreach (var tcp in op.TcpSettings)
             {
                 var before = _reader.ReadTcpGlobal(tcp.Name)
-                    ?? throw new InvalidOperationException($"The TCP setting {tcp.Name} couldn't be read, so it has no before-image; left alone.");
+                    ?? throw new WindowsWriteException($"The TCP setting {tcp.Name} couldn't be read, so it has no before-image; left alone.", WindowsFailure.Unreadable);
                 if (string.Equals(before, tcp.Value, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
@@ -512,14 +512,14 @@ public sealed class WindowsConfigurator
                 if (!TcpGlobalSetting.IsAllowed(tcp.Name, before))
                 {
                     // A value netsh can't be given back (an unrecognised level) would make the change impossible to undo.
-                    throw new InvalidOperationException($"The TCP setting {tcp.Name} reads '{before}', which Mesura can't restore; left alone.");
+                    throw new WindowsWriteException($"The TCP setting {tcp.Name} reads '{before}', which Mesura can't restore; left alone.", WindowsFailure.Unreadable);
                 }
 
                 done.Add(new RecordedChange(ChangeKind.TcpGlobal, tcp.Target, null, null, tcp.Name, null, before.ToLowerInvariant(), tcp.Value.ToLowerInvariant()));
                 _writer.SetTcpGlobal(tcp.Name, tcp.Value);
                 if (!string.Equals(_reader.ReadTcpGlobal(tcp.Name), tcp.Value, StringComparison.OrdinalIgnoreCase))
                 {
-                    throw new InvalidOperationException($"Windows didn't keep the TCP setting {tcp.Name} at {tcp.Value} (a policy or a TCP setting template may hold another value).");
+                    throw new WindowsWriteException($"Windows didn't keep the TCP setting {tcp.Name} at {tcp.Value} (a policy or a TCP setting template may hold another value).", WindowsFailure.NotKept);
                 }
             }
 
@@ -542,7 +542,7 @@ public sealed class WindowsConfigurator
             foreach (var system in op.SystemSettings)
             {
                 var before = _reader.ReadSystemSetting(system.Kind, system.Name)
-                    ?? throw new InvalidOperationException($"{system.Target} couldn't be read, so it has no before-image; left alone.");
+                    ?? throw new WindowsWriteException($"{system.Target} couldn't be read, so it has no before-image; left alone.", WindowsFailure.Unreadable);
                 if (string.Equals(before, system.Value, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
@@ -551,14 +551,14 @@ public sealed class WindowsConfigurator
                 if (!SystemSetting.IsAllowed(system.Kind, system.Name, before))
                 {
                     // A reading the tool can't be given back would make the change impossible to undo.
-                    throw new InvalidOperationException($"{system.Target} reads '{before}', which Mesura can't restore; left alone.");
+                    throw new WindowsWriteException($"{system.Target} reads '{before}', which Mesura can't restore; left alone.", WindowsFailure.Unreadable);
                 }
 
                 done.Add(new RecordedChange(ChangeKind.SystemSetting, system.Target, null, system.Kind, system.Name, null, before.ToLowerInvariant(), system.Value.ToLowerInvariant()));
                 _writer.SetSystemSetting(system.Kind, system.Name, system.Value);
                 if (!string.Equals(_reader.ReadSystemSetting(system.Kind, system.Name), system.Value, StringComparison.OrdinalIgnoreCase))
                 {
-                    throw new InvalidOperationException($"Windows didn't keep {system.Target} at {system.Value}.");
+                    throw new WindowsWriteException($"Windows didn't keep {system.Target} at {system.Value}.", WindowsFailure.NotKept);
                 }
             }
 
@@ -590,7 +590,7 @@ public sealed class WindowsConfigurator
                     _writer.SetPowerSetting(active, setting.Subgroup, setting.Setting, setting.AcValue);
                     if (_reader.ReadPowerSetting(active, setting.Subgroup, setting.Setting) != setting.AcValue)
                     {
-                        throw new InvalidOperationException($"Windows didn't keep {setting.Name}.");
+                        throw new WindowsWriteException($"Windows didn't keep {setting.Name}.", WindowsFailure.NotKept);
                     }
                 }
             }
@@ -601,7 +601,7 @@ public sealed class WindowsConfigurator
             }
             else if (op.PowerPlan is { } plan)
             {
-                var power = _reader.ReadPower();
+                var power = ReadPowerPlans();
                 if (!power.Schemes.Contains(plan.SchemeGuid))
                 {
                     done.Add(new RecordedChange(ChangeKind.PowerSchemeCreated, $"power scheme {plan.Name}", null, null, null, null,
@@ -613,7 +613,7 @@ public sealed class WindowsConfigurator
                 _writer.ActivatePowerScheme(plan.SchemeGuid);
                 if (!string.Equals(_reader.ReadPower().ActiveScheme, plan.SchemeGuid, StringComparison.OrdinalIgnoreCase))
                 {
-                    throw new InvalidOperationException($"Windows didn't make {plan.Name} active.");
+                    throw new WindowsWriteException($"Windows didn't make {plan.Name} active.", WindowsFailure.NotKept);
                 }
             }
         }
@@ -628,11 +628,22 @@ public sealed class WindowsConfigurator
                 done.RemoveAt(done.Count - 1);
             }
 
-            var stuck = Undo(done);
+            // Product quality, Phase 1 (MQ-06): each put-back is read again; one that doesn't read as before (or can't be read) is not called put back and stays in
+            // the record, so Undo can retry it and nobody is told the PC is as it was when that isn't established.
+            var (stuck, afterRestart) = Undo(done);
+            var putBack = done.Count - stuck.Count - afterRestart;
             var note = done.Count == 0 ? ""
-                : stuck.Count == 0 ? " The settings it had already changed were put back."
-                : $" {stuck.Count} of the settings it had already changed couldn't be put back; they are kept in this record, so 'windows revert' can retry.";
-            return Outcome(WindowsOpStatus.Failed, e.Message + note, stuck);
+                : stuck.Count == 0 && afterRestart == 0 ? $" {Settings(putBack)} it had already changed {(putBack == 1 ? "was" : "were")} put back, and a new reading shows {(putBack == 1 ? "it" : "them")} as before."
+                : stuck.Count == 0 ? $" What it had already changed was put back; {afterRestart} Windows feature(s) go back to their earlier state only after a restart, so that part can't be read back yet."
+                : $" {stuck.Count} of {Settings(done.Count)} it had already changed couldn't be put back or don't read as before; {(stuck.Count == 1 ? "it is" : "they are")} kept in this record, so Undo can retry {(stuck.Count == 1 ? "it" : "them")}.";
+            var failure = e switch
+            {
+                WindowsWriteException w => w.Failure,
+                UnauthorizedAccessException or System.Security.SecurityException => WindowsFailure.AccessDenied,
+                _ => null,
+            };
+            var message = e is WindowsWriteException written ? written.WithTechnical : e.Message;
+            return new WindowsOpOutcome(op.Id, op.Name, WindowsOpStatus.Failed, message + note, op.Activation, stuck, failure);
         }
 
         var activation = restartNeeded ? Activation.Reboot : op.Activation;
@@ -705,7 +716,7 @@ public sealed class WindowsConfigurator
     /// </summary>
     private bool ApplyMesuraPlan(PowerPlanSetting plan, ChangeList done)
     {
-        var power = _reader.ReadPower();
+        var power = ReadPowerPlans();
         var baseGuid = plan.BasedOn!;
         if (!power.Schemes.Contains(baseGuid))
         {
@@ -718,7 +729,7 @@ public sealed class WindowsConfigurator
             done.Add(new RecordedChange(ChangeKind.PowerSchemeCreated, $"power scheme {plan.Name}", null, null, null, null, null, plan.SchemeGuid));
             _writer.DuplicatePowerScheme(baseGuid, plan.SchemeGuid, plan.Name, plan.Description);
             created = true;
-            if (!_reader.ReadPower().Schemes.Contains(plan.SchemeGuid))
+            if (!ReadPowerPlans().Schemes.Contains(plan.SchemeGuid))
             {
                 throw new InvalidOperationException($"Windows didn't create the power scheme {plan.Name}.");
             }
@@ -755,7 +766,7 @@ public sealed class WindowsConfigurator
                 var after = dc ? _reader.ReadPowerSettingDc(plan.SchemeGuid, value.Subgroup, value.Setting) : _reader.ReadPowerSetting(plan.SchemeGuid, value.Subgroup, value.Setting);
                 if (after != target)
                 {
-                    throw new InvalidOperationException($"Windows didn't keep {value.Name} ({(dc ? "on battery" : "on AC")}) in the Mesura plan.");
+                    throw new WindowsWriteException($"Windows didn't keep {value.Name} ({(dc ? "on battery" : "on AC")}) in the Mesura plan.", WindowsFailure.NotKept);
                 }
             }
         }
@@ -766,7 +777,7 @@ public sealed class WindowsConfigurator
             _writer.ActivatePowerScheme(plan.SchemeGuid);
             if (!string.Equals(_reader.ReadPower().ActiveScheme, plan.SchemeGuid, StringComparison.OrdinalIgnoreCase))
             {
-                throw new InvalidOperationException($"Windows didn't make {plan.Name} active.");
+                throw new WindowsWriteException($"Windows didn't make {plan.Name} active.", WindowsFailure.NotKept);
             }
         }
 
@@ -794,16 +805,29 @@ public sealed class WindowsConfigurator
 
                 var kind = setting.Kind switch { AdapterSettingKind.Binding => ChangeKind.AdapterBinding, AdapterSettingKind.PowerManagement => ChangeKind.AdapterPower, _ => ChangeKind.AdapterProperty };
                 done.Add(new RecordedChange(kind, $"{adapter.Label}: {setting.Key}", null, adapter.InterfaceGuid, setting.Key, null, before, wanted));
-                WriteAdapter(adapter.InterfaceGuid, setting.Kind, setting.Key, wanted);
+                try
+                {
+                    WriteAdapter(adapter.InterfaceGuid, setting.Kind, setting.Key, wanted);
+                }
+                catch (WindowsWriteException e)
+                {
+                    // Product quality, Phase 1 (MQ-07): the failure names the adapter and the one setting of the operation that failed, keeping the writer's classification and text.
+                    throw new WindowsWriteException($"{adapter.Label}: {setting.Key} ({before} -> {wanted}): {e.Message}", e.Failure, e.Technical, e);
+                }
+                catch (InvalidOperationException e)
+                {
+                    throw new WindowsWriteException($"{adapter.Label}: {setting.Key} ({before} -> {wanted}): {e.Message}", WindowsFailure.ToolFailed, null, e);
+                }
+
                 var now = _reader.ReadAdapters()?.FirstOrDefault(a => string.Equals(a.InterfaceGuid, adapter.InterfaceGuid, StringComparison.OrdinalIgnoreCase));
                 if (now is null || !string.Equals(setting.Current(now), wanted, StringComparison.OrdinalIgnoreCase))
                 {
-                    throw new InvalidOperationException($"{adapter.Label}: the driver doesn't report {setting.Key} as {wanted} after the change (it may refuse or reset the value).");
+                    throw new WindowsWriteException($"{adapter.Label}: the driver doesn't report {setting.Key} as {wanted} after the change (it reads {(now is null ? "nothing" : setting.Current(now) ?? "nothing")}; it may refuse or reset the value).", WindowsFailure.NotKept);
                 }
 
                 if (adapter.Up && !now.Up)
                 {
-                    throw new InvalidOperationException($"{adapter.Label} didn't come back up after the change.");
+                    throw new WindowsWriteException($"{adapter.Label} didn't come back up after {setting.Key} was changed.", WindowsFailure.AdapterNotBack);
                 }
             }
         }
@@ -941,7 +965,7 @@ public sealed class WindowsConfigurator
         var now = _reader.ReadRegistry(token.Hive, token.Path, token.Name);
         if (now is not { ValueExists: true, Kind: RegistryKind.String } || !string.Equals(now.Value, plan.NewRaw, StringComparison.Ordinal))
         {
-            throw new InvalidOperationException($"Windows didn't keep {token.Target} (the value reads differently after the write).");
+            throw new WindowsWriteException($"Windows didn't keep {token.Target} (the value reads differently after the write).", WindowsFailure.NotKept);
         }
     }
 
@@ -1012,7 +1036,7 @@ public sealed class WindowsConfigurator
             : now is { ValueExists: true, Kind: RegistryKind.String } && string.Equals(now.Value, restore.Replacement, StringComparison.Ordinal);
         if (!kept)
         {
-            throw new InvalidOperationException($"Windows didn't keep {change.Target} as it was put back (the value reads differently).");
+            throw new WindowsWriteException($"Windows didn't keep {change.Target} as it was put back (the value reads differently).", WindowsFailure.NotKept);
         }
     }
 
@@ -1268,10 +1292,16 @@ public sealed class WindowsConfigurator
         return absent.Count == 0 ? "" : $" Not present here, left out: {string.Join(", ", absent)}.";
     }
 
-    /// <summary>Puts back changes made so far in a failed operation; returns the ones it couldn't put back.</summary>
-    private List<RecordedChange> Undo(ChangeList done)
+    private static string Settings(int count) => count == 1 ? "the 1 setting" : $"the {count} settings";
+
+    /// <summary>
+    /// Puts back changes made so far in a failed operation and reads each one again (MQ-06). Returns the ones it couldn't put back or that don't read as before
+    /// afterwards (kept in the record), and how many are Windows features, which go back only after a restart and can't be read back before it.
+    /// </summary>
+    private (List<RecordedChange> Stuck, int AfterRestart) Undo(ChangeList done)
     {
         var stuck = new List<RecordedChange>();
+        var afterRestart = 0;
         foreach (var change in Enumerable.Reverse(done))
         {
             try
@@ -1282,11 +1312,119 @@ public sealed class WindowsConfigurator
                 or System.Security.SecurityException or ArgumentException)
             {
                 stuck.Insert(0, change);
+                continue;
+            }
+
+            switch (CheckRestored(change).State)
+            {
+                case RestoreState.Confirmed:
+                    break;
+                case RestoreState.AfterRestart:
+                    afterRestart++;
+                    break;
+                default:
+                    stuck.Insert(0, change);
+                    break;
             }
         }
 
-        return stuck;
+        return (stuck, afterRestart);
     }
+
+    /// <summary>What a new reading shows after a change was put back.</summary>
+    private enum RestoreState
+    {
+        /// <summary>The setting reads as before the change.</summary>
+        Confirmed,
+
+        /// <summary>A Windows feature: dism took the request, and Windows completes it at the next restart; it can't be read back before then.</summary>
+        AfterRestart,
+
+        /// <summary>The setting reads another value: the put-back didn't take.</summary>
+        Differs,
+
+        /// <summary>The setting couldn't be read, so the put-back can't be confirmed.</summary>
+        Unreadable,
+    }
+
+    /// <summary>
+    /// Reads a setting again after <see cref="Restore"/> (product quality, Phase 1, MQ-06): a put-back counts only when the setting reads as its recorded before-image,
+    /// judged by the same reading an undo of the undo would use (<see cref="StillAsWritten"/> of the change the other way round). Two kinds confirm themselves:
+    /// a token change (<see cref="RestoreToken"/> reads back and throws) and a GPU change (the GPU writer reads its own put-back in a new session and returns only
+    /// when that reading shows the state from before). A Windows feature can't be read back until a restart (dism finishes it then, and the reader keeps one
+    /// feature list per pass).
+    /// </summary>
+    private (RestoreState State, string? Detail) CheckRestored(RecordedChange change)
+    {
+        switch (change.Kind)
+        {
+            case ChangeKind.RegistryToken or ChangeKind.GpuFeature:
+                return (RestoreState.Confirmed, null);
+            case ChangeKind.Feature:
+                return (RestoreState.AfterRestart, null);
+        }
+
+        try
+        {
+            if (change.Kind == ChangeKind.Registry && _reader.ReadRegistry(change.Hive!, change.Path!, change.Name!).Unreadable)
+            {
+                return (RestoreState.Unreadable, "the value can't be read");
+            }
+
+            if (change.Kind == ChangeKind.PowerSchemeCreated && _reader.ReadPower().Schemes.Count == 0)
+            {
+                return (RestoreState.Unreadable, "the power plans can't be read");
+            }
+
+            if (StillAsWritten(Reversed(change)))
+            {
+                return (RestoreState.Confirmed, null);
+            }
+
+            // A reading that gives nothing (an adapter that isn't listed, a netsh value that can't be read) is not evidence of another value: unconfirmed, never "differs".
+            return ReadNow(change) is { } now
+                ? (RestoreState.Differs, $"it reads '{now}', not '{change.Before ?? "(no value)"}'")
+                : change.Kind is ChangeKind.Registry or ChangeKind.PowerSchemeCreated or ChangeKind.Appx
+                    ? (RestoreState.Differs, $"it doesn't read '{change.Before ?? "(no value)"}'")
+                    : (RestoreState.Unreadable, "it couldn't be read");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException
+            or System.Security.SecurityException or ArgumentException or FormatException)
+        {
+            return (RestoreState.Unreadable, e.Message);
+        }
+    }
+
+    /// <summary>Which setting a change is about, whatever its values.</summary>
+    internal static (ChangeKind, string, string?, string?, string?, string?, bool) Setting(RecordedChange c) =>
+        (c.Kind, c.Kind is ChangeKind.Registry or ChangeKind.PowerScheme ? "" : c.Target, c.Hive?.ToUpperInvariant(), c.Path?.ToUpperInvariant(), c.Name?.ToUpperInvariant(), c.Scheme?.ToUpperInvariant(), c.Dc);
+
+    /// <summary>A change the other way round, as an undo records it: its "after" is the value put back.</summary>
+    private static RecordedChange Reversed(RecordedChange change) => change with
+    {
+        Before = change.After,
+        After = change.Before,
+        RegistryKind = change.WrittenKind ?? change.RegistryKind,
+        WrittenKind = change.RegistryKind,
+        KeyCreated = false,
+        PendingRestart = false,
+        LeftForUndo = false,
+        WrittenUtc = null,
+    };
+
+    /// <summary>The value a setting reads now, for saying what a put-back left (only the kinds whose reading is one plain value); <c>null</c> otherwise.</summary>
+    private string? ReadNow(RecordedChange change) => change.Kind switch
+    {
+        ChangeKind.Registry => _reader.ReadRegistry(change.Hive!, change.Path!, change.Name!) is { ValueExists: true } r ? r.Value : "(no value)",
+        ChangeKind.Service => _reader.ReadService(change.Name!).Start?.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        ChangeKind.Task => _reader.ReadTask(change.Path!).ToString(),
+        ChangeKind.TcpGlobal => _reader.ReadTcpGlobal(change.Name!),
+        ChangeKind.SystemSetting => _reader.ReadSystemSetting(change.Path!, change.Name!),
+        ChangeKind.PowerSetting when change.Scheme is not null => ReadPowerValue(change)?.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        ChangeKind.PowerScheme => _reader.ReadPower().ActiveScheme,
+        ChangeKind.AdapterProperty or ChangeKind.AdapterBinding or ChangeKind.AdapterPower => ReadAdapterValue(change),
+        _ => null,
+    };
 
     /// <summary>Reverts the changes a run recorded, newest first, where each setting still holds what the run wrote. The only overload production code may call.</summary>
     /// <param name="journal">
@@ -1294,21 +1432,29 @@ public sealed class WindowsConfigurator
     /// leaves a trace too. The original record is untouched either way, so an interrupted undo can always be run again: what it already put back is
     /// no longer at the value the run wrote and is skipped.
     /// </param>
-    public IReadOnlyList<WindowsOpOutcome> Revert(IEnumerable<WindowsOpOutcome> recorded, IChangeJournal journal)
+    /// <param name="around">
+    /// What the rest of the history says about these settings (<see cref="Setup.UndoHistory.Around"/>). A run of several sittings can hold a change that goes back to a value one of them wrote in between, which isn't the value the
+    /// user had. While that other run is in force the value goes back to it and the older change of the same setting stays open; once it is undone the change in between is passed over and the older one
+    /// brings the original back. A power plan another run would go back to isn't deleted.
+    /// </param>
+    public IReadOnlyList<WindowsOpOutcome> Revert(IEnumerable<WindowsOpOutcome> recorded, IChangeJournal journal, Setup.UndoSurroundings? around = null)
     {
         ArgumentNullException.ThrowIfNull(journal);
-        return RevertCore(recorded, journal);
+        return RevertCore(recorded, journal, around ?? Setup.UndoSurroundings.None);
     }
 
     /// <summary>
     /// The same without a journal, for tests that check only the engine's logic. <b>Banned in production code</b> (<c>BannedSymbols.txt</c>, RS0030): an
     /// undo that changes a real PC must pass its journal.
     /// </summary>
-    public IReadOnlyList<WindowsOpOutcome> Revert(IEnumerable<WindowsOpOutcome> recorded) => RevertCore(recorded, null);
+    public IReadOnlyList<WindowsOpOutcome> Revert(IEnumerable<WindowsOpOutcome> recorded) => RevertCore(recorded, null, Setup.UndoSurroundings.None);
 
-    private IReadOnlyList<WindowsOpOutcome> RevertCore(IEnumerable<WindowsOpOutcome> recorded, IChangeJournal? journal)
+    private IReadOnlyList<WindowsOpOutcome> RevertCore(IEnumerable<WindowsOpOutcome> recorded, IChangeJournal? journal, Setup.UndoSurroundings around)
     {
         ArgumentNullException.ThrowIfNull(recorded);
+        Setup.ValueOrigin? OriginOf(RecordedChange change) => around.Origins.GetValueOrDefault(change);   // null: the value it goes back to is the user's own
+        // A plan this run made is still needed when a later run switched away from it to the plan in use now: that run's undo goes back to it. One whose plan isn't in use has nothing to switch back.
+        bool NeededByOther(string plan) => around.LaterPlanSwitches.Any(c => string.Equals(c.Before, plan, StringComparison.OrdinalIgnoreCase) && StillAsWritten(c));
         using var lease = _writer.BeginWrites("undo");
         if (!lease.Acquired)
         {
@@ -1367,14 +1513,56 @@ public sealed class WindowsConfigurator
             }
 
             var reverted = new List<RecordedChange>();
-            var skipped = new List<string>();
+            var skipped = new List<LeftChange>();
             var failures = new List<string>();
+            var unconfirmed = new List<string>();
+            var afterRestart = 0;
+            string? failure = null;
             var withdrawn = 0;
-            foreach (var change in step.Changes.Reverse())
+            var settled = new HashSet<(ChangeKind, string, string?, string?, string?, string?, bool)>();
+            var changes = step.Changes.Reverse().ToList();
+            for (var at = 0; at < changes.Count; at++)
             {
+                var change = changes[at];
+                if (OriginOf(change) is { GoneSince: true } && StillAsWritten(change))
+                {
+                    // It would bring back what another run wrote, and that run was undone since: an older change of the same setting knows the value from before both.
+                    if (changes.Skip(at + 1).Any(older => Setting(older) == Setting(change) && string.Equals(older.After, change.After, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+
+                    skipped.Add(new LeftChange(change.Target, LeftReason.AlreadyBack)); // when Mesura wrote that value too, it is in another record, with an undo of its own
+                    continue;
+                }
+
+                if (change is { Kind: ChangeKind.PowerSchemeCreated, After: { } plan } && NeededByOther(plan))
+                {
+                    skipped.Add(new LeftChange(change.Target, LeftReason.Changed)); // the undo of the run that switched away from it needs it; this run's own is offered again afterwards
+                    continue;
+                }
+
                 if (!StillAsWritten(change) && !LeftForUndoOpen(change))
                 {
-                    skipped.Add(change.Target);
+                    var left = WhyLeft(change);
+                    if (left == LeftReason.Changed && change.Kind == ChangeKind.PowerSchemeCreated && skipped.Any(s => s.Why == LeftReason.Unreadable))
+                    {
+                        left = LeftReason.Unreadable; // still the plan in use, only because the switch back from it wasn't made: nobody changed it
+                    }
+
+                    // A setup of several sittings can hold two changes of one setting: written, given another value by the user, written again. The newer one is back at that value, and it is the
+                    // user's: the older change was over long before this undo, so it is nothing left to do and nothing changed since.
+                    if (left == LeftReason.Changed && settled.Contains(Setting(change)))
+                    {
+                        left = LeftReason.AlreadyBack;
+                    }
+
+                    if (left == LeftReason.AlreadyBack && OriginOf(change) is not { Between: true })
+                    {
+                        settled.Add(Setting(change));
+                    }
+
+                    skipped.Add(new LeftChange(change.Target, left));
                     continue;
                 }
 
@@ -1397,6 +1585,7 @@ public sealed class WindowsConfigurator
                             RegistryKind = RegistryKind.String,
                             WrittenKind = RegistryKind.String,
                             KeyCreated = false,
+                            WrittenUtc = null,
                         }
                         : change with
                         {
@@ -1407,6 +1596,7 @@ public sealed class WindowsConfigurator
                             KeyCreated = false,
                             PendingRestart = false,
                             LeftForUndo = false,
+                            WrittenUtc = null,
                         };
                     if (journal is not null)
                     {
@@ -1422,28 +1612,81 @@ public sealed class WindowsConfigurator
                         Restore(change);
                     }
 
+                    // Product quality, Phase 1 (MQ-06): "restored" only when a new reading shows the value from before. One that reads otherwise is a failure and
+                    // isn't in this undo's record, so the run's own record still offers it to Undo; one that can't be read is recorded (it was written) but not called restored.
+                    var (check, why) = CheckRestored(change);
+                    switch (check)
+                    {
+                        case RestoreState.Differs:
+                            failures.Add($"{change.Target}: put back, but {why}");
+                            failure ??= WindowsFailure.NotKept;
+                            continue;
+                        case RestoreState.Unreadable:
+                            unconfirmed.Add($"{change.Target} ({why})");
+                            break;
+                        case RestoreState.AfterRestart:
+                            afterRestart++;
+                            break;
+                        default:
+                            if (OriginOf(change) is not { Between: true })
+                            {
+                                settled.Add(Setting(change));
+                            }
+
+                            break;
+                    }
+
                     reverted.Add(restore);
                     withdrawn += waiting ? 1 : 0;
                 }
                 catch (Exception e) when (e is UnauthorizedAccessException or IOException or InvalidOperationException
                     or System.Security.SecurityException or ArgumentException)
                 {
-                    failures.Add($"{change.Target}: {e.Message}");
+                    failures.Add($"{change.Target}: {(e is WindowsWriteException w ? w.WithTechnical : e.Message)}");
+                    failure ??= e switch
+                    {
+                        WindowsWriteException w2 => w2.Failure,
+                        UnauthorizedAccessException or System.Security.SecurityException => WindowsFailure.AccessDenied,
+                        _ => null,
+                    };
                 }
             }
 
             var status = failures.Count > 0 ? WindowsOpStatus.Failed
+                : unconfirmed.Count > 0 ? WindowsOpStatus.Unknown
                 : reverted.Count > 0 ? WindowsOpStatus.Reverted
                 : WindowsOpStatus.RevertSkipped;
             var parts = new List<string>();
-            if (reverted.Count > 0)
+            var confirmed = reverted.Count - unconfirmed.Count - afterRestart;
+            if (confirmed > 0)
             {
-                parts.Add($"{reverted.Count} setting(s) restored");
+                parts.Add($"{confirmed} setting(s) restored, and a new reading shows them as before");
             }
 
-            if (skipped.Count > 0)
+            if (afterRestart > 0)
             {
-                parts.Add($"no longer at the value this run wrote (already reverted, or changed since), left as they are: {string.Join(", ", skipped)}");
+                parts.Add($"{afterRestart} Windows feature(s) put back; Windows completes that at the next restart, so it can't be read back yet");
+            }
+
+            if (unconfirmed.Count > 0)
+            {
+                parts.Add($"put back, but couldn't be read again to confirm: {string.Join(", ", unconfirmed)}");
+            }
+
+            // Product quality, Phase 2: a setting left alone says why, from a reading; an adapter that isn't here now is never called "changed since".
+            foreach (var (why, words) in new[]
+            {
+                (LeftReason.AlreadyBack, "already as before the run, nothing to do"),
+                (LeftReason.Changed, "changed since the run, left as they are"),
+                (LeftReason.Gone, "not on this PC now (the device or the driver's setting is gone), nothing written"),
+                (LeftReason.Unreadable, "couldn't be read now, left as they are (Undo can be run again)"),
+            })
+            {
+                var these = skipped.Where(s => s.Why == why).Select(s => s.Target).ToList();
+                if (these.Count > 0)
+                {
+                    parts.Add($"{words}: {string.Join(", ", these)}");
+                }
             }
 
             parts.AddRange(failures);
@@ -1458,10 +1701,52 @@ public sealed class WindowsConfigurator
                 detail += " " + PendingRestartWithdrawn; // 1.0 F3 (F3-04)
             }
 
-            outcomes.Add(new WindowsOpOutcome(step.OperationId, step.Name, status, detail, step.Activation, reverted));
+            var activation = afterRestart > 0 && step.Activation != Activation.Reboot ? Activation.Reboot : step.Activation;
+            outcomes.Add(new WindowsOpOutcome(step.OperationId, step.Name, status, detail, activation, reverted, status == WindowsOpStatus.Failed ? failure : null,
+                skipped.Count > 0 ? skipped : null));
         }
 
         return outcomes;
+    }
+
+    /// <summary>
+    /// Why an undo leaves a change alone (product quality, Phase 2), from a reading: the device or the driver's setting is gone, the setting can't be read, it reads as
+    /// before the run, or it reads a third value. A reading that fails is "unreadable", never "changed".
+    /// </summary>
+    private string WhyLeft(RecordedChange change)
+    {
+        try
+        {
+            switch (change.Kind)
+            {
+                case ChangeKind.AdapterProperty or ChangeKind.AdapterBinding or ChangeKind.AdapterPower:
+                    if (_reader.ReadAdapters() is not { } adapters)
+                    {
+                        return LeftReason.Unreadable;
+                    }
+
+                    if (!adapters.Any(a => string.Equals(a.InterfaceGuid, change.Path, StringComparison.OrdinalIgnoreCase)) || ReadAdapterValue(change) is null)
+                    {
+                        return LeftReason.Gone;
+                    }
+
+                    break;
+                case ChangeKind.Registry when _reader.ReadRegistry(change.Hive!, change.Path!, change.Name!) is { Unreadable: true }:
+                    return LeftReason.Unreadable;
+                case ChangeKind.SystemSetting or ChangeKind.TcpGlobal when ReadNow(change) is null:
+                    return LeftReason.Unreadable; // a tool that answered nothing, or in words Mesura doesn't read (S-03): not "changed since"
+                case ChangeKind.PowerScheme or ChangeKind.PowerSchemeCreated
+                    when _reader.ReadPower() is { ActiveScheme: null } or { Schemes.Count: 0 } || StillAsWritten(change):
+                    return LeftReason.Unreadable; // no answer now, or none a moment ago when the undo asked
+            }
+
+            return AtBefore(change) ? LeftReason.AlreadyBack : LeftReason.Changed;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException
+            or System.Security.SecurityException or ArgumentException or FormatException)
+        {
+            return LeftReason.Unreadable;
+        }
     }
 
     private string? Undeclared(WindowsOpOutcome step)
@@ -1495,7 +1780,8 @@ public sealed class WindowsConfigurator
         ChangeKind.PowerSetting => change.Scheme is not null
             && ReadPowerValue(change)?.ToString(System.Globalization.CultureInfo.InvariantCulture) == change.Before,
         ChangeKind.PowerScheme => string.Equals(_reader.ReadPower().ActiveScheme, change.Before, StringComparison.OrdinalIgnoreCase),
-        ChangeKind.PowerSchemeCreated => change.After is not null && !_reader.ReadPower().Schemes.Contains(change.After),
+        // An empty list is a reading that failed (a PC always has a plan): it never says a plan is gone.
+        ChangeKind.PowerSchemeCreated => change.After is not null && PlanAbsent(change.After),
         ChangeKind.AdapterProperty or ChangeKind.AdapterBinding or ChangeKind.AdapterPower =>
             string.Equals(ReadAdapterValue(change), change.Before, StringComparison.OrdinalIgnoreCase),
         ChangeKind.GpuFeature => string.Equals(ReadGpuValue(change), change.Before, StringComparison.OrdinalIgnoreCase),
@@ -1504,6 +1790,13 @@ public sealed class WindowsConfigurator
         ChangeKind.RegistryToken => TokenIs(change, change.TokenBefore),
         _ => false,
     };
+
+    /// <summary>The power plans, or a failure when Windows doesn't answer (the reader then gives no active plan or an empty list): nothing is written, or left unwritten, on such a reading.</summary>
+    private PowerReading ReadPowerPlans() => _reader.ReadPower() is { ActiveScheme: not null, Schemes.Count: > 0 } power
+        ? power
+        : throw new WindowsWriteException("Windows' power plans couldn't be read.", WindowsFailure.Unreadable);
+
+    private bool PlanAbsent(string scheme) => _reader.ReadPower() is { Schemes.Count: > 0 } power && !power.Schemes.Contains(scheme);
 
     private uint? ReadPowerValue(RecordedChange change) => change.Dc
         ? _reader.ReadPowerSettingDc(change.Scheme!, change.Path!, change.Name!)
@@ -1517,7 +1810,7 @@ public sealed class WindowsConfigurator
         ChangeKind.PowerSetting => change.Scheme is not null
             && ReadPowerValue(change)?.ToString(System.Globalization.CultureInfo.InvariantCulture) == change.After,
         // Recorded the other way round by a revert (the scheme was deleted): still as written while it is absent.
-        ChangeKind.PowerSchemeCreated when change.After is null => change.Before is not null && !_reader.ReadPower().Schemes.Contains(change.Before),
+        ChangeKind.PowerSchemeCreated when change.After is null => change.Before is not null && PlanAbsent(change.Before),
         ChangeKind.PowerSchemeCreated => _reader.ReadPower().Schemes.Contains(change.After ?? "")
             && !string.Equals(_reader.ReadPower().ActiveScheme, change.After, StringComparison.OrdinalIgnoreCase),
         ChangeKind.Service => _reader.ReadService(change.Name!).Start?.ToString(System.Globalization.CultureInfo.InvariantCulture) == change.After,
@@ -1598,7 +1891,7 @@ public sealed class WindowsConfigurator
                 _writer.ActivatePowerScheme(change.Before);
                 break;
             case ChangeKind.PowerSchemeCreated when change.After is not null:
-                if (_reader.ReadPower().Schemes.Contains(change.After))
+                if (ReadPowerPlans().Schemes.Contains(change.After))
                 {
                     _writer.DeletePowerScheme(change.After); // absent: the install never happened, nothing to undo
                 }

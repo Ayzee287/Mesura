@@ -1,9 +1,9 @@
 # For testers / Для тестировщиков
 
-Mesura 0.6.0. Two things are asked of testers: (1) if an **earlier version did not start** on your PC, collect a diagnostic file;
+Mesura 1.1.0-preview.1. Two things are asked of testers: (1) if an **earlier version did not start** on your PC, collect a diagnostic file;
 (2) if you have a **spare PC or a virtual machine**, run the operations test. English first, Russian below each part.
 
-Mesura 0.6.0. От тестировщиков нужны две вещи: (1) если **прежняя версия не запускалась**, собрать диагностический файл;
+Mesura 1.1.0-preview.1. От тестировщиков нужны две вещи: (1) если **прежняя версия не запускалась**, собрать диагностический файл;
 (2) если есть **запасной ПК или виртуальная машина**, прогнать тест операций. Русский текст идёт после английского в каждой части.
 
 ---

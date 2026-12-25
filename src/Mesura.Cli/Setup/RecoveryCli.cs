@@ -25,6 +25,17 @@ internal static class RecoveryCli
         foreach (var run in report.Recovered)
         {
             var f = run.Findings;
+            if (f.Config > 0)
+            {
+                Console.Error.WriteLine($"Mesura stopped before run {run.RunId} finished while it was writing app settings. {f.Config} settings file(s) are recorded in {run.Record!.Id}"
+                    + " and may be only partly set. The files from before are kept; Undo in Mesura's Activity puts back each one nothing else has changed since.");
+            }
+
+            if (run.Record is not null && f.InPlace + f.Other == 0)
+            {
+                continue;
+            }
+
             Console.Error.WriteLine(run.Record is { } record
                 ? $"Mesura stopped before run {run.RunId} finished. {f.InPlace} change(s) are still in place"
                   + (f.Other > 0 ? $", {f.Other} can't be told" : "") + (f.NotMade > 0 ? $", {f.NotMade} were never made" : "")

@@ -97,8 +97,11 @@ public sealed class AppUninstallTests
 
         var outcome = Assert.Single(new AppInstallService(winget).Uninstall([Notepad], null, CancellationToken.None));
 
-        Assert.Equal(InstallStatus.Succeeded, outcome.Status);
-        Assert.Contains("could not be re-checked", outcome.Detail, StringComparison.Ordinal);
+        // Product quality Phase 1 (MQ-05): an exit code without a reading afterwards is not a removal; before Phase 1 this was Succeeded with a caveat.
+        Assert.Equal(InstallStatus.NotConfirmed, outcome.Status);
+        Assert.False(outcome.Ok);
+        Assert.Contains("isn't confirmed", outcome.Detail, StringComparison.Ordinal);
+        Assert.Contains("0x00000000", outcome.Detail, StringComparison.Ordinal);
     }
 
     [Fact]

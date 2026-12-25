@@ -68,6 +68,10 @@ public sealed record WindowsResolution(
     public IReadOnlyList<PlanEntry> NotHere => [.. Levels.SelectMany(l => l.NotHere).Concat(Skipped).DistinctBy(e => e.OperationId, StringComparer.OrdinalIgnoreCase)];
 }
 
+/// <summary>A level that is in place on this PC (<see cref="LevelPlanning.SavedLevel"/>).</summary>
+/// <param name="OperationIds">Its defaults that are in place here. Entries for hardware this PC doesn't have aren't among them.</param>
+public sealed record SavedLevel(WindowsPreset Preset, IReadOnlyList<string> OperationIds);
+
 /// <summary>
 /// The one place a level is planned (0.9, "Planner Everywhere", vault D054 and the owner's Phase 1 decisions of 2026-11-25, superseding decision O1 of
 /// 2026-11-03). Optimize, <c>windows apply --profile</c> and <c>--preset</c>, saved PC setups in the app and the command line, the "level is in place"
@@ -134,6 +138,8 @@ public static class LevelPlanning
         }
 
         var plans = levels.Select(l => Plan(l, context)).ToList();
+        // A saved setup lists a level's own settings one by one beside its name (1.1). Where the level is planned, the plan has already decided on each of them for this PC.
+        bool PlannedByLevel(string id) => explicitOperations == ExplicitOperations.LevelConditions && plans.Any(p => p.Entry(id) is { Entry.Role: EntryRole.Default });
         var operations = new List<WindowsOperation>();
         var levelsAdded = false;
         var skipped = new List<PlanEntry>();
@@ -175,7 +181,11 @@ public static class LevelPlanning
                 continue;
             }
 
-            operations.Add(op);
+            // The removal of an app always stays: the file's own word that it was removed (RemovedApps) comes this way too, and it holds where the level has nothing left to do about the app.
+            if (op.AppxSettings.Count > 0 || !PlannedByLevel(id))
+            {
+                operations.Add(op);
+            }
         }
 
         return new WindowsResolution([.. operations.DistinctBy(o => o.Id, StringComparer.OrdinalIgnoreCase)], plans,
@@ -185,7 +195,7 @@ public static class LevelPlanning
     /// <summary>
     /// An operation a saved setup names (one by one or through a collection) that this PC's hardware leaves out, as a plan entry with the reason; <c>null</c>
     /// when nothing conditions it or every condition holds. The conditions are the <c>when</c> of the level entries that list it (the levels the selection
-    /// plans; when none of them lists it, every built-in level that does: they agree today, and if they ever differ, all must hold) and the owner's
+    /// plans; when none of them lists it, every built-in level that does, unless one of them gives it to every PC: then it needs no hardware) and the owner's
     /// hardware restrictions on it (0.9), which hold even for an operation no level lists. A condition that fails wins over one that can't be told.
     /// </summary>
     private static PlanEntry? LeftOutByLevel(WindowsOperation op, IReadOnlyList<ProfilePlan> plans, PlanningContext context)
@@ -195,6 +205,10 @@ public static class LevelPlanning
         if (entries.Count == 0)
         {
             entries = [.. context.Profiles.Profiles.SelectMany(p => p.Entries).Where(Lists)];
+            if (entries.FirstOrDefault(e => e.When is null) is { } anywhere)
+            {
+                entries = [anywhere]; // Balanced Mesura: Reference's plan on any PC, Maximum's on a two-die X3D only
+            }
         }
 
         var restrictions = context.Profiles.RestrictionsFor(op.Id);
@@ -230,9 +244,26 @@ public static class LevelPlanning
     }
 
     /// <summary>
+    /// What of a level is in place on this PC, for a saved setup to name the level and list its settings one by one: the defaults that are for this PC, power plans first (whoever applies the list must
+    /// switch the plan before the settings that are written into it). <c>null</c> when the level isn't in place (<see cref="InPlace"/>).
+    /// </summary>
+    public static SavedLevel? SavedLevel(WindowsPreset preset, PlanningContext context)
+    {
+        if (!InPlace(preset, context))
+        {
+            return null;
+        }
+
+        var ids = IsLevel(preset, context.Profiles)
+            ? Plan(preset, context).Entries.Where(e => e.Entry.Role == EntryRole.Default && e.State is EntryState.Applied or EntryState.Waiting).Select(e => e.OperationId)
+            : preset.OperationIds.Where(id => context.Evaluate(id)?.State is OperationState.Applied or OperationState.PendingRestart);
+        return new SavedLevel(preset, [.. ids.OrderBy(id => context.Catalog.ById(id)?.PowerPlan is null ? 1 : 0)]);
+    }
+
+    /// <summary>
     /// Whether a level is in place on this PC as its defaults plan it: no default entry is left to apply, covered or unreadable, and at least one is
     /// applied (or applied and waiting for a restart or sign-out). Entries that are not for this PC don't count against it. For a preset that is not a
-    /// level, each of its operations is applied or doesn't apply here, and at least one is applied.
+    /// level, each of its operations is applied (or waits for a restart) or doesn't apply here, and at least one is applied.
     /// </summary>
     public static bool InPlace(WindowsPreset preset, PlanningContext context)
     {
@@ -248,8 +279,8 @@ public static class LevelPlanning
 
         var states = preset.OperationIds.Select(id => context.Evaluate(id)?.State).ToList();
         return states.Count > 0
-            && states.All(s => s is OperationState.Applied or OperationState.Inapplicable)
-            && states.Any(s => s is OperationState.Applied);
+            && states.All(s => s is OperationState.Applied or OperationState.PendingRestart or OperationState.Inapplicable)
+            && states.Any(s => s is OperationState.Applied or OperationState.PendingRestart);
     }
 
     /// <summary>

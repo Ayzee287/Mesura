@@ -20,18 +20,31 @@ public enum UpdateFailure
     Other,
 }
 
-/// <summary>What the app wants checked: the installed version, the channel, what the user has said so far, and whom to trust.</summary>
-public sealed record UpdateRequest(string InstalledVersion, string Channel, UpdateState State, IReadOnlyList<string> TrustedKeys, string Architecture = "x64", string? BaseUrl = null, string? Language = null);
+/// <summary>
+/// What the app wants checked: the installed version, the channel, what the user has said so far, and whom to trust. <paramref name="Marks"/> are the replay marks per
+/// channel (MQ-10); without them every manifest is judged against <see cref="UpdateState.HighestSequence"/>, as before.
+/// </summary>
+public sealed record UpdateRequest(string InstalledVersion, string Channel, UpdateState State, IReadOnlyList<string> TrustedKeys, string Architecture = "x64", string? BaseUrl = null,
+    string? Language = null, UpdateMarks? Marks = null);
 
-/// <summary>The outcome of a check. <see cref="ManifestBytes"/> and <see cref="Signature"/> are kept so a download is verified against exactly what was judged.</summary>
-public sealed record UpdateCheckResult(UpdateCheck? Check, UpdateFailure Failure, string Detail, byte[]? ManifestBytes = null, string? Signature = null)
+/// <summary>A manifest a check accepted (judged and signed, not refused), whose sequence raises its channel's replay mark.</summary>
+public sealed record FeedSequence(string Feed, long Sequence);
+
+/// <summary>
+/// The outcome of a check. <see cref="ManifestBytes"/> and <see cref="Signature"/> are those of the chosen manifest, kept so a download is verified against exactly what
+/// was judged. <see cref="Feed"/> is the channel the chosen manifest is signed for (a Preview user may be offered a Stable release); <see cref="Accepted"/> the manifests
+/// that raise a replay mark; <see cref="Notes"/> what the log should keep (a feed that couldn't be read or was refused while the other answered).
+/// </summary>
+public sealed record UpdateCheckResult(UpdateCheck? Check, UpdateFailure Failure, string Detail, byte[]? ManifestBytes = null, string? Signature = null,
+    string? Feed = null, IReadOnlyList<FeedSequence>? Accepted = null, IReadOnlyList<string>? Notes = null)
 {
     public bool Reached => Failure == UpdateFailure.None;
 }
 
 /// <summary>
 /// Asks the update server what is new (docs/updates.md). Two small files per channel: <c>update-&lt;channel&gt;.json</c> and its
-/// <c>.sig</c>. Short timeouts, no retries (the next launch asks again), never throws: a server that is down, slow, missing or
+/// <c>.sig</c>. Stable reads the Stable files; Preview reads the Stable and the Preview files in parallel and is offered the newer release (product quality,
+/// Phase 3; audit spec 02). Short timeouts, no retries (the next launch asks again), never throws: a server that is down, slow, missing or
 /// lying leaves the installed version running and gives a <see cref="UpdateFailure"/> the app can say in a sentence.
 /// </summary>
 public sealed class UpdateClient : IDisposable
@@ -65,26 +78,71 @@ public sealed class UpdateClient : IDisposable
         ArgumentNullException.ThrowIfNull(request);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         limit.CancelAfter(CheckTimeout);
-        var url = ManifestUrl(request.Channel, request.BaseUrl);
+        var marks = request.Marks ?? new UpdateMarks(request.State.HighestSequence, request.State.HighestSequence);
+        var now = DateTimeOffset.UtcNow;
+        var feeds = UpdateChannels.IsPreview(request.Channel) ? UpdateChannels.Feeds(request.Channel) : [request.Channel];
+        var fetched = await Task.WhenAll(feeds.Select(feed => FetchAsync(feed, request, marks, now, limit.Token, cancel)));
+
+        // A manifest that couldn't be read, or was refused, never weakens the judgement of the other (spec 02 §7, invariant 9); it is kept for the log.
+        var notes = fetched.Where(f => f.Failure != UpdateFailure.None).Select(f => $"{f.Feed}: {f.Failure} {f.Detail}").ToList();
+        var judged = fetched.Where(f => f.Failure == UpdateFailure.None).ToList();
+        if (judged.Count == 0)
+        {
+            var worst = fetched.OrderBy(f => Severity(f.Failure)).First();
+            return new UpdateCheckResult(worst.Check, worst.Failure, worst.Detail, Feed: worst.Feed, Notes: notes);
+        }
+
+        var choice = UpdateSelection.Choose([.. judged.Select(f => new FeedCheck(f.Feed, f.Check!))], request.State, now)!;
+        if (choice.Note.Length > 0)
+        {
+            notes.Add(choice.Note);
+        }
+
+        var chosen = judged.First(f => string.Equals(f.Feed, choice.Feed, StringComparison.OrdinalIgnoreCase));
+        return new UpdateCheckResult(choice.Check, UpdateFailure.None, "", chosen.Bytes, chosen.Signature, choice.Feed,
+            [.. judged.Where(f => f.Check!.Manifest is not null).Select(f => new FeedSequence(f.Feed, f.Check!.Manifest!.Sequence))], notes);
+    }
+
+    private sealed record Fetched(string Feed, UpdateCheck? Check, UpdateFailure Failure, string Detail, byte[]? Bytes = null, string? Signature = null);
+
+    /// <summary>One feed: its manifest and signature, judged under the channel name it is signed for, with that channel's replay mark and no skip or reminder.</summary>
+    private async Task<Fetched> FetchAsync(string feed, UpdateRequest request, UpdateMarks marks, DateTimeOffset now, CancellationToken token, CancellationToken userCancel)
+    {
+        var url = ManifestUrl(feed, request.BaseUrl);
         if (!Uri.TryCreate(url, UriKind.Absolute, out var parsed) || !(parsed.Scheme == Uri.UriSchemeHttps || (parsed.Scheme == Uri.UriSchemeHttp && parsed.IsLoopback)))
         {
-            return new UpdateCheckResult(null, UpdateFailure.Rejected, "insecure-url"); // an update source is https, or this PC itself (a local test server)
+            return new Fetched(feed, null, UpdateFailure.Rejected, "insecure-url"); // an update source is https, or this PC itself (a local test server)
         }
 
         try
         {
-            var manifest = await GetAsync(url, MaxManifestBytes, limit.Token);
-            var signature = System.Text.Encoding.ASCII.GetString(await GetAsync(url + ".sig", 4096, limit.Token));
-            var check = UpdatePolicy.Evaluate(manifest, signature, request.TrustedKeys, request.InstalledVersion, request.Channel, request.Architecture, DateTimeOffset.UtcNow, request.State, request.Language);
+            var manifest = await GetAsync(url, MaxManifestBytes, token);
+            var signature = System.Text.Encoding.ASCII.GetString(await GetAsync(url + ".sig", 4096, token));
+            var check = UpdatePolicy.Evaluate(manifest, signature, request.TrustedKeys, request.InstalledVersion, feed, request.Architecture, now,
+                UpdateSelection.JudgeState(marks, feed), request.Language);
             return check.Outcome == UpdateOutcome.Rejected
-                ? new UpdateCheckResult(check, UpdateFailure.Rejected, check.Reason)
-                : new UpdateCheckResult(check, UpdateFailure.None, "", manifest, signature.Trim());
+                ? new Fetched(feed, check, UpdateFailure.Rejected, check.Reason)
+                : new Fetched(feed, check, UpdateFailure.None, "", manifest, signature.Trim());
         }
         catch (Exception e)
         {
-            return Classify(e, cancel);
+            var failed = Classify(e, userCancel);
+            return new Fetched(feed, null, failed.Failure, failed.Detail);
         }
     }
+
+    /// <summary>When every feed failed, the one reported (spec 02 §3.3): the user's cancel, then a refusal, then a server fault, then "not published", then the network.</summary>
+    private static int Severity(UpdateFailure failure) => failure switch
+    {
+        UpdateFailure.Cancelled => 0,
+        UpdateFailure.Rejected => 1,
+        UpdateFailure.ServerError => 2,
+        UpdateFailure.Other => 3,
+        UpdateFailure.NotFound => 4,
+        UpdateFailure.Offline => 5,
+        UpdateFailure.Timeout => 6,
+        _ => 7,
+    };
 
     private async Task<byte[]> GetAsync(string url, int maxBytes, CancellationToken cancel)
     {

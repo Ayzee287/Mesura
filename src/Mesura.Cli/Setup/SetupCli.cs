@@ -338,7 +338,7 @@ public static class SetupCli
         }
 
         var tools = new NvidiaTools();
-        Console.WriteLine($"  NVCleanstall: {tools.FindNvCleanstall() ?? "not installed (a setup installs it with winget)"}");
+        Console.WriteLine($"  NVCleanstall: {tools.FindNvCleanstall() ?? $"not installed; Mesura can't install it, get it from TechPowerUp, its maker: {Mesura.Core.Apps.AppCatalog.Default.ById("nvcleanstall")?.Url}"}");
         Console.WriteLine(tools.FindProfileInspector() is { } inspector
             ? $"  NVIDIA Profile Inspector: {inspector.Version}{(inspector.CanMerge ? "" : $" (older than {ProfileInspector.MergeImport}: can't merge-import)")} at {inspector.Path}"
             : "  NVIDIA Profile Inspector: not installed (a setup installs it with winget)");

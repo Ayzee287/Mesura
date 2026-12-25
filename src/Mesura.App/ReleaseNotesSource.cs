@@ -4,7 +4,7 @@ using Mesura.Core.Update;
 namespace Mesura.App;
 
 /// <summary>The notes carried in this build (<c>Localization\whats-new.json</c>, an embedded resource), read once; a missing or damaged file gives no notes.</summary>
-internal static class ReleaseNotesSource
+public static class ReleaseNotesSource
 {
     private static ReleaseNotes? _current;
 

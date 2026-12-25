@@ -1,3 +1,4 @@
+using Mesura.Core.Setup;
 using Mesura.Core.Windows;
 
 namespace Mesura.Core.Tests.Windows;
@@ -104,6 +105,187 @@ public sealed class MesuraPlanTests
         Assert.DoesNotContain(pc.Writes, w => w.StartsWith("delete scheme", StringComparison.Ordinal));
         Assert.Equal(OperationState.Applied, WindowsEvaluator.Evaluate(MaximumOp, pc).State);
         Assert.Equal(WindowsOpStatus.AlreadyApplied, new WindowsConfigurator(pc, pc).Apply([MaximumOp], TestContext.Current.CancellationToken).Single().Status);
+    }
+
+    /// <summary>
+    /// A setup was stopped after it had switched to its plan, another run switched to the other plan, and the setup went on (2026-12-25). Undone in any order, and once more where Undo is still offered, the PC
+    /// ends on the plan it had before Mesura with both copies gone; until then nothing is called complete.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Two_runs_that_took_turns_with_the_plan_can_both_be_undone(bool setupFirst)
+    {
+        var pc = Pc();
+        var engine = new WindowsConfigurator(pc, pc);
+        SetupRun Run(string id, int hour, IReadOnlyList<WindowsOpOutcome> steps, string? undoOf = null) =>
+            SetupRun.Create(id, undoOf is null ? "windows-apply" : "windows-revert", null, $"2026-12-25T{hour:00}:00:00Z", $"2026-12-25T{hour:00}:01:00Z", [], [], steps, undoOf: undoOf);
+        IReadOnlyList<WindowsOpOutcome> Apply(WindowsOperation op) => engine.Apply([op], TestContext.Current.CancellationToken);
+        var setup = Run("20261225T010000Z-setup", 1, Apply(MaximumOp));
+        var other = Run("20261225T020000Z-windows-apply", 2, Apply(BalancedOp));
+        setup = setup.Then(Run(setup.Id, 3, Apply(MaximumOp)));
+        List<SetupRun> history = [setup, other];
+        var hour = 3;
+        bool Offered(SetupRun run) => !UndoHistory.PutBack(history).ContainsKey(run.Id);
+        void Undo(SetupRun run)
+        {
+            var steps = engine.Revert(run.WindowsSteps, new MemoryJournal(), UndoHistory.Around(run, history));
+            if (steps.Any(s => s.Status != WindowsOpStatus.RevertSkipped))
+            {
+                history.Add(Run($"20261225T{++hour:00}0000Z-windows-revert", hour, steps, run.Id));
+            }
+
+            Assert.True(pc.Active == Balanced || Offered(setup) || Offered(other), $"nothing is offered any more and the plan in use is {pc.Active}");
+        }
+
+        foreach (var run in setupFirst ? new[] { setup, other, setup } : [other, setup, other, setup])
+        {
+            if (Offered(run))
+            {
+                Undo(run);
+            }
+        }
+
+        Assert.Equal(Balanced, pc.Active);
+        Assert.DoesNotContain(MaximumMesura, pc.Schemes);
+        Assert.DoesNotContain(BalancedMesura, pc.Schemes);
+    }
+
+    /// <summary>An ordinary run, and in the history another one that used the same plan and whose switch is long undone but that can never be put back as a whole: it mustn't cost the run its undo.</summary>
+    [Theory]
+    [InlineData(true)]   // recorded by 1.0.0: its undo names no run, and app settings of the same run keep it from being matched
+    [InlineData(false)]  // undone here, with one setting left because something changed it since
+    public void An_old_run_that_once_left_the_plan_doesnt_keep_it(bool legacy)
+    {
+        var pc = Pc();
+        var engine = new WindowsConfigurator(pc, pc);
+        RecordedChange Switch(string from, string to) => new(ChangeKind.PowerScheme, "active power scheme", null, null, null, null, from, to);
+        WindowsOpOutcome Step(WindowsOpStatus status, IReadOnlyList<LeftChange>? left, params RecordedChange[] changes) =>
+            new("power.mesura-balanced-plan", "Balanced Mesura", status, "", Activation.Immediate, changes, null, left);
+        IEnumerable<ConfigImportOutcome> config = legacy
+            ? [new ConfigImportOutcome("vencord", "Vencord", ConfigImportStatus.Applied, ["vencord.autoUpdate"], [], [], [new WrittenConfigFile("main", "settings.json")])] : [];
+        var old = SetupRun.Create("20260101T090000Z-setup", "setup", null, "2026-01-01T09:00:00Z", "2026-01-01T09:01:00Z", [], config, [Step(WindowsOpStatus.Applied, null, Switch(MaximumMesura, BalancedMesura))]);
+        var undone = SetupRun.Create("20260102T090000Z-undo", "undo", null, "2026-01-02T09:00:00Z", "2026-01-02T09:01:00Z", [], [],
+            [Step(WindowsOpStatus.Reverted, legacy ? null : [new LeftChange("something else", LeftReason.Changed)], Switch(BalancedMesura, MaximumMesura))], undoOf: legacy ? null : old.Id);
+        var run = SetupRun.Create("20261225T010000Z-windows-apply", "windows-apply", null, "2026-12-25T01:00:00Z", "2026-12-25T01:01:00Z", [], [], engine.Apply([MaximumOp], TestContext.Current.CancellationToken));
+
+        var undo = engine.Revert(run.WindowsSteps, new MemoryJournal(), UndoHistory.Around(run, [old, undone, run])).Single();
+
+        Assert.Equal((WindowsOpStatus.Reverted, null), (undo.Status, undo.Left));
+        Assert.Equal(Balanced, pc.Active);
+        Assert.DoesNotContain(MaximumMesura, pc.Schemes);
+    }
+
+    /// <summary>Three runs that switched the plan in turn, undone oldest first: the plan from before all of them is in use again after the first, and neither copy is kept for a run that has nothing left to undo.</summary>
+    [Fact]
+    public void Three_plan_switches_undone_oldest_first_leave_no_plan_behind()
+    {
+        var pc = Pc();
+        var engine = new WindowsConfigurator(pc, pc);
+        List<SetupRun> history = [];
+        foreach (var (op, n) in new[] { (MaximumOp, 1), (BalancedOp, 2), (MaximumOp, 3) })
+        {
+            history.Add(SetupRun.Create($"20261225T0{n}0000Z-windows-apply", "windows-apply", null, $"2026-12-25T0{n}:00:00Z", $"2026-12-25T0{n}:01:00Z", [], [],
+                engine.Apply([op], TestContext.Current.CancellationToken)));
+        }
+
+        foreach (var run in history.ToList())
+        {
+            var steps = engine.Revert(run.WindowsSteps, new MemoryJournal(), UndoHistory.Around(run, history));
+            history.Add(SetupRun.Create(run.Id.Replace("T0", "T1", StringComparison.Ordinal) + "-undo", "windows-revert", null, run.StartedUtc.Replace("T0", "T1", StringComparison.Ordinal),
+                run.FinishedUtc.Replace("T0", "T1", StringComparison.Ordinal), [], [], steps, undoOf: run.Id));
+        }
+
+        Assert.Equal(Balanced, pc.Active);
+        Assert.DoesNotContain(MaximumMesura, pc.Schemes);
+        Assert.DoesNotContain(BalancedMesura, pc.Schemes);
+    }
+
+    /// <summary>
+    /// Three ordinary runs that switched the plan in turn, the middle one with a setting besides, pressed in every order until each had several turns: the PC ends on the plan from before all of them. A switch
+    /// that was found "already as before" by its undo can be in effect again after the next one, and the plan it goes back to must still be there then.
+    /// </summary>
+    [Theory]
+    [InlineData("ABC")]
+    [InlineData("ACB")]
+    [InlineData("BAC")]
+    [InlineData("BCA")]
+    [InlineData("CAB")]
+    [InlineData("CBA")]
+    public void Three_plan_switches_can_be_undone_in_any_order(string order)
+    {
+        var pc = Pc();
+        var story = new Story(pc);
+        story.Apply('A', MaximumOp);
+        story.Apply('B', BalancedOp, WindowsCatalog.Default.ById("explorer.show-extensions")!);
+        story.Apply('C', MaximumOp);
+
+        foreach (var name in string.Concat(order, order, order))
+        {
+            story.Undo(name);
+        }
+
+        Assert.Equal(Balanced, pc.Active);
+        Assert.DoesNotContain(MaximumMesura, pc.Schemes);
+        Assert.DoesNotContain(BalancedMesura, pc.Schemes);
+    }
+
+    /// <summary>A run from before this one that once left the plan of this name can't need the plan this run made: it was gone when this run began.</summary>
+    [Fact]
+    public void A_plan_made_again_is_deleted_by_its_own_undo_whatever_older_runs_say()
+    {
+        var pc = Pc();
+        var story = new Story(pc);
+        story.Apply('A', MaximumOp);
+        story.Apply('B', BalancedOp);
+        story.Apply('C', MaximumOp);
+        story.Undo('A');
+        story.Apply('D', BalancedOp);
+        Assert.DoesNotContain(MaximumMesura, pc.Schemes);
+        story.Apply('E', MaximumOp);
+
+        var undo = story.Undo('E')!;
+
+        Assert.All(undo, s => Assert.Null(s.Left));
+        Assert.Equal(BalancedMesura, pc.Active);
+        Assert.DoesNotContain(MaximumMesura, pc.Schemes);
+    }
+
+    /// <summary>Runs and undos one after another, an hour apart, recorded and offered the way Activity does it.</summary>
+    private sealed class Story(FakeWindows pc)
+    {
+        private readonly WindowsConfigurator _engine = new(pc, pc);
+        private readonly List<SetupRun> _history = [];
+        private readonly Dictionary<char, SetupRun> _runs = [];
+        private DateTime _now = new(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        public void Apply(char name, params WindowsOperation[] operations) =>
+            _runs[name] = Add("windows-apply", _engine.Apply(operations, TestContext.Current.CancellationToken), null);
+
+        public IReadOnlyList<WindowsOpOutcome>? Undo(char name)
+        {
+            var run = _runs[name];
+            if (UndoHistory.PutBack(_history).ContainsKey(run.Id))
+            {
+                return null;
+            }
+
+            var steps = _engine.Revert(run.WindowsSteps, new MemoryJournal(), UndoHistory.Around(run, _history));
+            if (steps.Any(s => s.Status != WindowsOpStatus.RevertSkipped))
+            {
+                Add("windows-revert", steps, run.Id);
+            }
+
+            return steps;
+        }
+
+        private SetupRun Add(string operation, IReadOnlyList<WindowsOpOutcome> steps, string? undoOf)
+        {
+            _now = _now.AddHours(1);
+            var run = SetupRun.Create($"{_now:yyyyMMdd'T'HHmmss'Z'}-{operation}", operation, null, $"{_now:yyyy-MM-dd'T'HH:mm:ss'Z'}", $"{_now.AddMinutes(1):yyyy-MM-dd'T'HH:mm:ss'Z'}", [], [], steps, undoOf: undoOf);
+            _history.Add(run);
+            return run;
+        }
     }
 
     [Fact]

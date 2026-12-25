@@ -3,8 +3,10 @@ using Mesura.Cli.Setup;
 using Mesura.Core.Config;
 using Mesura.Core.Setup;
 using Mesura.Platform.Windows;
+using Mesura.Platform.Windows.Windows;
 using Mesura.Setup.Windows;
 using Mesura.Setup.Windows.Config;
+using Mesura.Setup.Windows.Windows;
 
 namespace Mesura.Cli.Config;
 
@@ -196,7 +198,8 @@ internal static class ConfigCli
 
         var started = DateTimeOffset.UtcNow;
         var store = new SetupStore();
-        var id = SetupRun.NewId(started, "config-import");
+        RecoveryCli.Run(new SystemStateReader(new SystemTools()), store); // an import that never finished becomes a record before this one writes over its files
+        var id = store.NewRunId(started, "config-import");
         var outcomes = ConfigService.Import(bundle, ConfigCatalog.All, store, id);
         var run = SetupRun.Create(id, "config-import", null, SetupRun.Stamp(started), SetupRun.Stamp(DateTimeOffset.UtcNow), [], outcomes);
         if (outcomes.Any(o => o.Written.Count > 0 || o.Status != ConfigImportStatus.Unchanged))
@@ -205,7 +208,7 @@ internal static class ConfigCli
             Console.Error.WriteLine($"Recorded as history run {id}.");
         }
 
-        Console.WriteLine("Applied:");
+        Console.WriteLine("Result:");
         SetupOutput.WriteConfig(outcomes, preview: false);
         SetupOutput.WriteFollowUps(run);
         return run.Ok ? Ok : Failed;

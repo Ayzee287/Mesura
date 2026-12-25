@@ -308,6 +308,41 @@ public sealed class AdapterTests
         Assert.Equal("1", Find(pc, EthGuid).Properties["*InterruptModeration"].RegistryValue);
     }
 
+    /// <summary>Product quality Phase 1 (MQ-07): the adapter, the setting and the change are named, with the cause the writer decoded and Windows' own text kept.</summary>
+    [Fact]
+    public void A_write_windows_refuses_names_the_adapter_the_setting_and_the_cause()
+    {
+        var pc = Pc(IntelWifi());
+        pc.FailAdapterKey = "MIMOPowerSaveMode";
+        pc.FailAdapterWith = new WindowsWriteException(
+            "Windows refused the change (exit code 1): Windows or the driver refused the value. [InvalidArgument; ParameterArgumentValidationError,Set-NetAdapterAdvancedProperty; 0x80070057]",
+            WindowsFailure.ValueRefused, "The parameter is incorrect.");
+
+        var outcome = new WindowsConfigurator(pc, pc).Apply([Op("network.adapter-wifi-mimo-power-save-off")], TestContext.Current.CancellationToken).Single();
+
+        Assert.Equal(WindowsOpStatus.Failed, outcome.Status);
+        Assert.Equal(WindowsFailure.ValueRefused, outcome.Failure);
+        Assert.Contains("MIMOPowerSaveMode (0 -> ", outcome.Detail, StringComparison.Ordinal);
+        Assert.Contains("Intel(R) Wi-Fi 6 AX201", outcome.Detail, StringComparison.Ordinal);
+        Assert.Contains("0x80070057", outcome.Detail, StringComparison.Ordinal);
+        Assert.Contains("Windows said: The parameter is incorrect.", outcome.Detail, StringComparison.Ordinal);
+        Assert.Equal("0", Find(pc, WifiGuid).Properties["MIMOPowerSaveMode"].RegistryValue);
+    }
+
+    [Fact]
+    public void A_write_the_driver_does_not_keep_and_an_adapter_that_stays_down_have_their_own_causes()
+    {
+        var pc = Pc(IntelWifi());
+        pc.DriverKeeps = false;
+        var kept = new WindowsConfigurator(pc, pc).Apply([Op("network.adapter-wifi-mimo-power-save-off")], TestContext.Current.CancellationToken).Single();
+        Assert.Equal((WindowsOpStatus.Failed, WindowsFailure.NotKept), (kept.Status, kept.Failure));
+
+        var down = Pc(IntelWifi());
+        down.AdapterStaysDown = true;
+        var back = new WindowsConfigurator(down, down).Apply([Op("network.adapter-wifi-mimo-power-save-off")], TestContext.Current.CancellationToken).Single();
+        Assert.Equal((WindowsOpStatus.Failed, WindowsFailure.AdapterNotBack), (back.Status, back.Failure));
+    }
+
     [Fact]
     public void Adapters_that_cannot_be_read_stop_the_change_before_anything_is_written()
     {

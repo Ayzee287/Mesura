@@ -28,6 +28,7 @@ public sealed class UpdateViewModel : Observable
 {
     private readonly Services _services;
     private readonly UpdateStore _store;
+    private readonly LastUpdate _last;
     private readonly UpdateClient _client = new();
     private readonly SynchronizationContext _ui = SynchronizationContext.Current ?? new SynchronizationContext();
     private UpdatePhase _phase;
@@ -35,21 +36,19 @@ public sealed class UpdateViewModel : Observable
     private string _message = "";
     private double _progress;
     private string _progressText = "";
-    private string _noticeKind = "";
-    private string _noticeTitle = "";
-    private string _noticeText = "";
     private CancellationTokenSource? _cancel;
 
     public UpdateViewModel(Services services)
     {
         _services = services;
         _store = new UpdateStore(DataFolder.Local(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)));
+        _last = new LastUpdate(_store, Branding.ShortVersion);
         CheckNow = new AsyncCommand(() => CheckAsync(userInitiated: true), () => _phase is UpdatePhase.Idle or UpdatePhase.Available, Fail);
         Install = new AsyncCommand(InstallAsync, () => _phase == UpdatePhase.Available && !_services.Changing, Fail);
         Later = new RelayCommand(RemindLater, () => _phase == UpdatePhase.Available);
         Skip = new RelayCommand(SkipVersion, () => _phase == UpdatePhase.Available);
         CancelDownload = new RelayCommand(CancelCurrentDownload, () => _phase == UpdatePhase.Downloading);
-        DismissNotice = new RelayCommand(() => SetNotice("", "", ""));
+        DismissNotice = new RelayCommand(AcknowledgeLastUpdate);
         ShowDetails = new RelayCommand(OpenDialog, () => HasUpdate);
         services.ChangingChanged += () => Install.RaiseCanExecuteChanged();
         Loc.Instance.LanguageChanged += () => Raise(string.Empty);
@@ -81,9 +80,7 @@ public sealed class UpdateViewModel : Observable
             Raise(nameof(HasUpdate));
             Raise(nameof(Downloading));
             Raise(nameof(CanChooseNow));
-            Raise(nameof(HasNoticeOrUpdate));
-            Raise(nameof(SidebarTitle));
-            Raise(nameof(SidebarText));
+            RaiseCard();
             RaiseCommands();
         }
     }
@@ -98,7 +95,11 @@ public sealed class UpdateViewModel : Observable
 
     public string Channel => _services.Settings.UpdateChannel;
 
-    public string ChannelName => Loc.Get(Channel == "preview" ? "Update.ChannelPreview" : "Update.ChannelStable");
+    /// <summary>
+    /// The channel the offered release belongs to (product quality, Phase 3): a Preview user may be offered a Stable release, and is told so. Before anything is
+    /// offered, the channel chosen in Settings.
+    /// </summary>
+    public string ChannelName => Loc.Get(UpdateChannels.IsPreview(_found?.Feed ?? Channel) ? "Update.ChannelPreview" : "Update.ChannelStable");
 
     /// <summary>"Mesura 0.3.1" or "Mesura 0.3.1 is available".</summary>
     public string Headline => Loc.Format("Update.Headline", Version);
@@ -137,43 +138,46 @@ public sealed class UpdateViewModel : Observable
         ? Loc.Format("Update.LastChecked", when.ToLocalTime().ToString("g", Loc.Instance.Culture))
         : Loc.Get("Update.NeverChecked");
 
-    // ---- the sidebar notice: an update waiting, or what the last update did -------------------------------------------
+    // ---- the update card: an update waiting, or what the last update did ------------------------------------------------
 
-    public string NoticeKind
+    /// <summary>What the card is about: a failed update stays on it, before any offer, until the user has acted on it (<see cref="LastUpdate"/>).</summary>
+    public UpdateCardKind Card => _last.CardFor(HasUpdate);
+
+    public bool HasCard => Card != UpdateCardKind.None;
+
+    /// <summary>The card says what the last update did: it can be closed. An offer has its own choices in the dialog.</summary>
+    public bool CardCanBeClosed => Card is UpdateCardKind.Succeeded or UpdateCardKind.Failed;
+
+    public string SidebarTitle => Card switch
     {
-        get => _noticeKind;
-        private set => Set(ref _noticeKind, value);
-    }
+        UpdateCardKind.Offer => Loc.Format("Update.Available", Version),
+        UpdateCardKind.Failed => Loc.Get("Update.FailedTitle"),
+        UpdateCardKind.Succeeded => Loc.Format("Update.Done", Branding.ShortVersion),
+        _ => "",
+    };
 
-    public string NoticeTitle
+    public string SidebarText => Card switch
     {
-        get => _noticeTitle;
-        private set => Set(ref _noticeTitle, value);
-    }
+        UpdateCardKind.Offer => Loc.Get("Update.AvailableHint"),
+        UpdateCardKind.Failed => Loc.Format("Update.FailedText", Branding.ShortVersion, Reason(_last.Result!.Reason)) + (HasUpdate ? " " + Loc.Get("Update.FailedRetry") : ""),
+        UpdateCardKind.Succeeded => Loc.Get(_last.Result!.Reason == "restart-needed" ? "Update.DoneRestart" : "Update.DoneText"),
+        _ => "",
+    };
 
-    public string NoticeText
+    private void RaiseCard()
     {
-        get => _noticeText;
-        private set => Set(ref _noticeText, value);
-    }
-
-    public bool HasNotice => _noticeTitle.Length > 0;
-
-    public bool HasNoticeOrUpdate => HasNotice || HasUpdate;
-
-    public string SidebarTitle => HasUpdate ? Loc.Format("Update.Available", Version) : _noticeTitle;
-
-    public string SidebarText => HasUpdate ? Loc.Get("Update.AvailableHint") : _noticeText;
-
-    private void SetNotice(string kind, string title, string text)
-    {
-        NoticeKind = kind;
-        NoticeTitle = title;
-        NoticeText = text;
-        Raise(nameof(HasNotice));
-        Raise(nameof(HasNoticeOrUpdate));
+        Raise(nameof(Card));
+        Raise(nameof(HasCard));
+        Raise(nameof(CardCanBeClosed));
         Raise(nameof(SidebarTitle));
         Raise(nameof(SidebarText));
+    }
+
+    /// <summary>The user closed the message, or chose what to do with the update (install, later, skip): what the last update did is not said again.</summary>
+    private void AcknowledgeLastUpdate()
+    {
+        _last.Acknowledge();
+        RaiseCard();
     }
 
     private void CancelCurrentDownload()
@@ -201,8 +205,8 @@ public sealed class UpdateViewModel : Observable
     // ---- start-up --------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// Called once the window is up. Says what the last update did (the updater leaves a result file; Mesura was started with
-    /// <c>--updated-from</c> or <c>--update-failed</c>), then, if allowed, asks the server in the background a few seconds later so
+    /// Called once the window is up. Says what the last update did (the updater leaves a result file and starts Mesura with
+    /// <c>--updated-from</c> or <c>--update-failed</c>; the file is what is read, so a failure is still said at a later start), then, if allowed, asks the server in the background a few seconds later so
     /// the check never delays the window.
     /// </summary>
     public void Begin()
@@ -217,7 +221,8 @@ public sealed class UpdateViewModel : Observable
         }
 
         RepointIntegrations();
-        if (_services.Settings.CheckForUpdates)
+        // While the preferences aren't read Mesura doesn't know whether the user wants this check, from which channel, or what was accepted before: it asks nobody on its own.
+        if (_services.Settings.CheckForUpdates && _services.Preferences.State == PreferencesState.Loaded)
         {
             _ = Task.Run(async () =>
             {
@@ -260,30 +265,17 @@ public sealed class UpdateViewModel : Observable
 
     private void ReportLastUpdate()
     {
-        var result = UpdateResult.TryRead(_store.Read(UpdateStore.ResultFile));
-        if (result is null)
+        _last.Load();
+        if (_last.Result is not { } result)
         {
-            return;
+            return; // nothing happened, or a success that isn't this version (the app wasn't restarted into it)
         }
 
-        var current = AppVersion.TryParse(Branding.ShortVersion);
-        if (result.Status == UpdateResult.Succeeded && AppVersion.TryParse(result.To) is { } to && current is not null && current >= to)
-        {
-            SetNotice(result.Reason == "restart-needed" ? Tone.Warn : Tone.Ok, Loc.Format("Update.Done", Branding.ShortVersion), Loc.Get(result.Reason == "restart-needed" ? "Update.DoneRestart" : "Update.DoneText"));
-            _services.Log($"Updated from {result.From} to {Branding.ShortVersion}.");
-        }
-        else if (result.Status == UpdateResult.Failed)
-        {
-            SetNotice(Tone.Warn, Loc.Get("Update.FailedTitle"), Loc.Format("Update.FailedText", Branding.ShortVersion, Reason(result.Reason)));
-            _services.Log($"The update from {result.From} to {result.To} failed ({result.Reason}, installer code {result.ExitCode}); the installer's log: {result.Log}");
-        }
-        else
-        {
-            return; // a success that isn't this version (the app wasn't restarted into it): nothing to say
-        }
-
-        _store.Delete(UpdateStore.ResultFile); // said once
+        _services.Log(result.Status == UpdateResult.Succeeded
+            ? $"Updated from {result.From} to {Branding.ShortVersion}."
+            : $"The update from {result.From} to {result.To} failed ({result.Reason}, installer code {result.ExitCode}); the installer's log: {result.Log}");
         _store.CleanExcept();
+        RaiseCard();
     }
 
     private static string Reason(string code) => code switch
@@ -307,15 +299,30 @@ public sealed class UpdateViewModel : Observable
             return;
         }
 
+        // The replay marks and the channel decide which update may be offered: without them an older one could pass for new.
+        if (!_services.Preferences.Knows(nameof(AppSettings.UpdateChannel), nameof(AppSettings.UpdateHighestSequence), nameof(AppSettings.UpdateHighestSequenceStable),
+                nameof(AppSettings.UpdateHighestSequencePreview)))
+        {
+            Message = Loc.Get("Pref.NoUpdateCheck");
+            Result.Show(Tone.Warn, Message);
+            return;
+        }
+
         var wasAvailable = _phase == UpdatePhase.Available;
         Phase = UpdatePhase.Checking;
         Result.Hide();
         var settings = _services.Settings;
+        // MQ-10: one replay mark per channel; the single mark of 1.0.0 and earlier starts the selected channel's mark once.
+        var marks = UpdateMarks.Migrate(settings.UpdateHighestSequenceStable, settings.UpdateHighestSequencePreview, settings.UpdateHighestSequence, settings.UpdateChannel);
         var state = new UpdateState(
             userInitiated ? null : settings.SkippedUpdate,
-            !userInitiated && DateTimeOffset.TryParse(settings.UpdateRemindAfterUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var remind) ? remind : null,
-            settings.UpdateHighestSequence);
-        var result = await _client.CheckAsync(new UpdateRequest(Branding.ShortVersion, settings.UpdateChannel, state, UpdateKeys.Trusted, Language: InstallRegistration.Read()?.Language));
+            !userInitiated && DateTimeOffset.TryParse(settings.UpdateRemindAfterUtc, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var remind) ? remind : null);
+        var result = await _client.CheckAsync(new UpdateRequest(Branding.ShortVersion, settings.UpdateChannel, state, UpdateKeys.Trusted, Language: InstallRegistration.Read()?.Language,
+            Marks: marks));
+        foreach (var note in result.Notes ?? [])
+        {
+            _services.Log($"Update check ({settings.UpdateChannel}): {note}");
+        }
 
         if (!result.Reached || result.Check is null)
         {
@@ -323,20 +330,26 @@ public sealed class UpdateViewModel : Observable
             _services.Log($"Update check ({settings.UpdateChannel}): {result.Failure} {result.Detail}");
             if (userInitiated)
             {
-                Message = FailureText(result.Failure);
-                // "Nothing is published yet" is an answer, not a fault: no hint to retry and no HTTP detail (the session log keeps it).
-                var notPublished = result.Failure == UpdateFailure.NotFound;
-                Result.Show(notPublished ? Tone.Muted : Tone.Warn, FailureText(result.Failure), notPublished ? "" : Loc.Get("Update.FailureHint"), technical: notPublished ? null : result.Detail);
+                // "Nothing is published yet" is an answer, not a fault: no hint to retry and no HTTP detail (the session log keeps it). MQ-27: information that is
+                // out of date (expired) is said as such, not as a failed verification.
+                var expired = result.Failure == UpdateFailure.Rejected && result.Detail == "expired";
+                var text = expired ? Loc.Get("Update.Expired") : FailureText(result.Failure);
+                Message = text;
+                var quiet = result.Failure == UpdateFailure.NotFound || expired;
+                Result.Show(quiet ? Tone.Muted : Tone.Warn, text, quiet ? "" : Loc.Get("Update.FailureHint"), technical: result.Failure == UpdateFailure.NotFound ? null : result.Detail);
             }
 
             return;
         }
 
         settings.LastUpdateCheckUtc = DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture);
-        if (result.Check.Manifest is { } manifest && manifest.Sequence > settings.UpdateHighestSequence)
+        foreach (var accepted in result.Accepted ?? [])
         {
-            settings.UpdateHighestSequence = manifest.Sequence; // judged and signed: an older manifest can no longer replace it
+            marks = marks.Raise(accepted.Feed, accepted.Sequence); // judged and signed: an older manifest of that channel can no longer replace it
         }
+
+        settings.UpdateHighestSequenceStable = marks.Stable;
+        settings.UpdateHighestSequencePreview = marks.Preview;
 
         _services.SaveSettings();
         Raise(nameof(LastChecked));
@@ -355,11 +368,20 @@ public sealed class UpdateViewModel : Observable
                 break;
             default:
                 _found = null;
-                Message = Loc.Get("Update.UpToDate");
+                Message = AheadOfStable(settings.UpdateChannel) is { } ahead ? ahead : Loc.Get("Update.UpToDate");
                 Phase = UpdatePhase.Idle;
                 break;
         }
     }
+
+    /// <summary>
+    /// A preview build on the Stable channel (spec 02 §3.5): nothing is offered, because the latest Stable release is older and Mesura never goes back; said as such,
+    /// not as "up to date", which would read as "you are on Stable". <c>null</c> otherwise.
+    /// </summary>
+    private static string? AheadOfStable(string channel) =>
+        !UpdateChannels.IsPreview(channel) && AppVersion.TryParse(Branding.ShortVersion) is { IsPrerelease: true } installed
+            ? Loc.Format("Update.AheadOfStable", installed.ToString(), $"{installed.Major}.{installed.Minor}.{installed.Patch}")
+            : null;
 
     private void RaiseDetails()
     {
@@ -371,7 +393,7 @@ public sealed class UpdateViewModel : Observable
         Raise(nameof(IsInstalled));
         Raise(nameof(InstallLabel));
         Raise(nameof(ChannelName));
-        Raise(nameof(SidebarTitle));
+        RaiseCard();
     }
 
     private static string FailureText(UpdateFailure failure) => failure switch
@@ -402,6 +424,7 @@ public sealed class UpdateViewModel : Observable
 
     private void Dismiss(string message)
     {
+        AcknowledgeLastUpdate();
         _found = null;
         Message = message;
         Result.Hide();
@@ -425,6 +448,7 @@ public sealed class UpdateViewModel : Observable
             return;
         }
 
+        AcknowledgeLastUpdate(); // trying again; the updater records how this one ends
         Result.Hide();
         Progress = 0;
         ProgressText = Loc.Get("Update.Downloading");
@@ -455,6 +479,14 @@ public sealed class UpdateViewModel : Observable
                 Result.Show(Tone.Warn, DownloadText(download.Failure), Loc.Get("Update.DownloadHint"), technical: download.Detail);
             }
 
+            return;
+        }
+
+        // Spec 02 §3.5: a preview downloaded while the channel was switched to Stable is not installed; the next check offers what Stable has.
+        if (!UpdateChannels.IsPreview(_services.Settings.UpdateChannel) && UpdateChannels.IsPreview(_found?.Feed ?? UpdateChannels.Stable))
+        {
+            _services.Log($"Update: {Version} is a Preview release and the channel is now Stable; it was not installed.");
+            Dismiss(Loc.Get("Update.ChannelChanged"));
             return;
         }
 

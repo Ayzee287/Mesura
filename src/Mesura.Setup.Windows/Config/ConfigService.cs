@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Mesura.Core.Config;
 using Mesura.Core.Setup;
+using Mesura.Core.Windows;
 
 namespace Mesura.Setup.Windows.Config;
 
@@ -71,38 +72,63 @@ public static class ConfigService
         return new ExportResult(json, apps);
     }
 
-    /// <summary>The desktop process whose config a port writes; import skips the app while it runs.</summary>
-    public static string ProcessName(string portId) => portId switch
+    /// <summary>
+    /// The desktop processes that can write a port's files; an import or an undo skips the port while any of them runs. Discord's Stable, PTB and Canary each keep their own
+    /// Discord settings (Mesura writes Stable's), but share one Vencord folder: Vencord's data folder is the one beside the running Discord's own, <c>%APPDATA%\Vencord</c>.
+    /// </summary>
+    public static IReadOnlyList<string> ProcessNames(string portId) => portId switch
     {
-        "steam" => "steam",
-        "brave" => "brave",
-        "vencord" or "discord" => "Discord",
-        "spotify" => "Spotify",
-        _ => portId,
+        "vencord" => ["Discord", "DiscordPTB", "DiscordCanary"],
+        "discord" => ["Discord"],
+        "spotify" => ["Spotify"],
+        _ => [portId],
     };
 
+    /// <summary>Whether any process that can write this port's files runs now. Asked before a write and again after it: what an app does to its file later isn't watched.</summary>
+    private static bool AppRuns(string portId, Func<string, bool> isRunning) => ProcessNames(portId).Any(isRunning);
+
+    /// <summary>Whether a file still holds exactly these bytes; one that can't be read isn't known to.</summary>
+    private static bool Holds(string path, string sha256)
+    {
+        try
+        {
+            return string.Equals(Fingerprint(File.ReadAllBytes(path)), sha256, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>
     /// Applies a bundle's settings for each port to this machine's files. With <paramref name="store"/> null it is a
     /// preview: nothing is written and the outcome reports what would be applied. Otherwise a port is skipped while its
     /// app runs (the app would overwrite the change on exit), and only files whose text actually changes are replaced,
     /// each backed up first under <paramref name="runId"/> — so re-running an import writes nothing.
+    /// After the write the app is looked for again and the values are read back: <see cref="ConfigImportStatus.Applied"/> is
+    /// only what both confirmed. Otherwise <see cref="ConfigImportOutcome.Written"/> still names the backups, so Undo works.
     /// </summary>
     /// <param name="locate">Finds a port's files; tests pass temporary ones. Defaults to <see cref="ConfigLocator.Locate"/>.</param>
     /// <param name="isRunning">Whether a process runs; tests pass a stand-in. Defaults to <see cref="IsRunning"/>.</param>
+    /// <param name="journal">
+    /// The run's journal: each file is kept in it before it is replaced, so an import that is cut short can still be found and undone. A run that does more than import passes its own
+    /// (a run has one journal); without one the import keeps its own.
+    /// </param>
     public static IReadOnlyList<ConfigImportOutcome> Import(
         ConfigBundleFile bundleFile,
         IEnumerable<ConfigPortDefinition> ports,
         SetupStore? store,
         string? runId,
         Func<ConfigPortDefinition, IReadOnlyList<LocatedConfigFile>>? locate = null,
-        Func<string, bool>? isRunning = null)
+        Func<string, bool>? isRunning = null,
+        RunJournalFile? journal = null)
     {
         ArgumentNullException.ThrowIfNull(bundleFile);
         ArgumentNullException.ThrowIfNull(ports);
         if (store is not null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(runId);
+            journal ??= new RunJournalFile(store, runId, "config-import", DateTimeOffset.UtcNow);
         }
 
         var outcomes = new List<ConfigImportOutcome>();
@@ -111,7 +137,7 @@ public static class ConfigService
             var bundle = bundleFile.ForApp(port.Id);
             if (bundle is not null)
             {
-                outcomes.Add(ImportOne(port, bundle, store, runId, locate ?? ConfigLocator.Locate, isRunning ?? IsRunning));
+                outcomes.Add(ImportOne(port, bundle, store, runId, locate ?? ConfigLocator.Locate, isRunning ?? IsRunning, journal));
             }
         }
 
@@ -124,20 +150,21 @@ public static class ConfigService
         SetupStore? store,
         string? runId,
         Func<ConfigPortDefinition, IReadOnlyList<LocatedConfigFile>> locate,
-        Func<string, bool> isRunning)
+        Func<string, bool> isRunning,
+        RunJournalFile? journal)
     {
         ConfigImportOutcome Outcome(ConfigImportStatus status, ConfigApplyResult? result, IReadOnlyList<WrittenConfigFile> written, string detail = "") =>
             new(port.Id, port.AppName, status, result?.Applied ?? [], result?.SkippedNotApplicable ?? [],
                 result?.SkippedUnavailable ?? [], written, detail);
 
-        if (store is not null && isRunning(ProcessName(port.Id)))
+        if (store is not null && AppRuns(port.Id, isRunning))
         {
             return Outcome(ConfigImportStatus.SkippedAppRunning, null, [], $"{port.AppName} is running; close it and re-run.");
         }
 
         var located = locate(port);
         var files = located.ToDictionary(f => f.SourceId, StringComparer.Ordinal);
-        var docs = new Dictionary<string, (LocatedConfigFile File, string Baseline, IConfigDocument Doc)>(StringComparer.Ordinal);
+        var docs = new Dictionary<string, (LocatedConfigFile File, byte[] Read, string Baseline, IConfigDocument Doc)>(StringComparer.Ordinal);
         var unreadable = new List<string>();
 
         IConfigDocument? DocumentFor(string sourceId)
@@ -154,10 +181,11 @@ public static class ConfigService
 
             try
             {
-                var doc = MakeDocument(file.Format, File.ReadAllText(file.Path));
+                var read = File.ReadAllBytes(file.Path);
+                var doc = MakeDocument(file.Format, Text(read));
                 // The baseline is the still-unedited document's own output, so a difference later means a value
                 // changed, not merely that the app formats its file differently from how this document writes it.
-                docs[sourceId] = (file, doc.ToText(), doc);
+                docs[sourceId] = (file, read, doc.ToText(), doc);
                 return doc;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException or System.Text.Json.JsonException)
@@ -201,14 +229,18 @@ public static class ConfigService
         }
 
         var written = new List<WrittenConfigFile>();
-        foreach (var (sourceId, (file, _, doc)) in changed)
+        var contents = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (var (sourceId, (file, read, _, doc)) in changed)
         {
             var backupName = $"{port.Id}-{sourceId}{Path.GetExtension(file.Path)}";
             try
             {
                 var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(doc.ToText());
-                store.ReplaceAppConfig(file.Path, bytes, runId!, backupName);
-                written.Add(new WrittenConfigFile(sourceId, backupName, Fingerprint(bytes)));
+                var entry = new WrittenConfigFile(sourceId, backupName, Fingerprint(bytes));
+                journal!.Replacing(new RunJournalConfig(port.Id, port.AppName, entry, Fingerprint(read)));
+                store.ReplaceAppConfig(file.Path, bytes, runId!, backupName, expected: read);
+                contents[sourceId] = bytes;
+                written.Add(entry);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
@@ -220,7 +252,9 @@ public static class ConfigService
                     var original = changed.First(c => c.Key == done.SourceId).Value.File.Path;
                     try
                     {
-                        store.ReplaceAppConfig(original, store.ReadBackupBytes(runId!, done.BackupName) ?? throw new IOException("its backup is missing"), runId!, done.BackupName + ".rollback");
+                        // Only a file that is still what Mesura wrote a moment ago goes back: one the app has saved since is the app's.
+                        store.ReplaceAppConfig(original, store.ReadBackupBytes(runId!, done.BackupName) ?? throw new IOException("its backup is missing"), runId!, done.BackupName + ".rollback",
+                            expected: contents[done.SourceId], keepEarlier: false);
                         putBack.Add(done.SourceId);
                     }
                     catch (Exception again) when (again is IOException or UnauthorizedAccessException)
@@ -231,13 +265,37 @@ public static class ConfigService
 
                 var tail = stuck.Count == 0
                     ? putBack.Count == 0 ? "" : $" The {string.Join(" and ", putBack)} file was put back as it was."
-                    : $" Putting back the {string.Join(", ", stuck)} file failed: it stays as written, its earlier copy is in this run's backups.";
+                    : $" Putting back the {string.Join(", ", stuck)} file failed: it stays as it is now, its earlier copy is in this run's backups.";
                 return Outcome(ConfigImportStatus.Failed, result with { Applied = [], SkippedUnavailable = [] }, [.. written.Where(w => stuck.Any(s => s.StartsWith(w.SourceId, StringComparison.Ordinal)))],
                     $"Writing the {sourceId} file failed: {e.Message}.{tail}");
             }
         }
 
-        return Outcome(ConfigImportStatus.Applied, result, written);
+        // A write without an error isn't a setting in place (S-06): look for the app again, then read the values back.
+        if (AppRuns(port.Id, isRunning))
+        {
+            return Outcome(ConfigImportStatus.SkippedAppRunning, result with { Applied = [] }, written,
+                $"{port.AppName} started while its settings were being written and can write its old ones back when it closes, so they aren't confirmed; close it and re-run.");
+        }
+
+        if (written.All(w => Holds(files[w.SourceId].Path, w.Sha256!)))
+        {
+            return Outcome(ConfigImportStatus.Applied, result, written);
+        }
+
+        // Something saved a file since. It counts only when the values are still in it: the same import, asked again without writing, would then change nothing.
+        var now = ImportOne(port, bundle, null, null, locate, isRunning, null);
+        return now.Status == ConfigImportStatus.Unchanged && now.DestinationMissing.Count <= result.SkippedUnavailable.Count && now.WaitingOnScope.Count <= result.SkippedNotApplicable.Count
+            ? Outcome(ConfigImportStatus.Applied, result, written, $"{port.AppName}'s file was saved again right after the import; the imported settings are in it.")
+            : Outcome(ConfigImportStatus.Failed, result with { Applied = [] }, written,
+                $"{port.AppName}'s settings aren't what was written: something changed the file right after the import{(now.Applied.Count > 0 ? $" (missing now: {string.Join(", ", now.Applied)})" : "")}. {now.Detail}".TrimEnd());
+    }
+
+    /// <summary>A settings file's text, read as <see cref="File.ReadAllText(string)"/> reads it (a byte order mark is not part of it).</summary>
+    private static string Text(byte[] bytes)
+    {
+        using var reader = new StreamReader(new MemoryStream(bytes), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return reader.ReadToEnd();
     }
 
     /// <summary>
@@ -247,10 +305,12 @@ public static class ConfigService
     /// a fingerprint is left as it is (<see cref="ConfigImportStatus.ChangedSince"/>, also when another of the app's
     /// files was put back: then its <see cref="ConfigImportOutcome.Written"/> names those), so later changes are never lost.
     /// Each file is itself backed up under <paramref name="runId"/> before it is replaced, so a restore can be undone
-    /// the same way. The app is skipped while it runs; a file already equal to its backup is left alone.
+    /// the same way. The app is skipped while it runs; a file already equal to its backup is left alone. As after an import, the
+    /// app is looked for again and the files are read back before anything is said to be restored.
     /// </summary>
     /// <param name="importRunId">The config import (or profile) run whose backups are restored.</param>
     /// <param name="written">That run's written files for this port (<see cref="ConfigImportOutcome.Written"/>).</param>
+    /// <param name="journal">The undo's journal, as for <see cref="Import"/>.</param>
     public static ConfigImportOutcome RestoreBackups(
         ConfigPortDefinition port,
         string importRunId,
@@ -258,21 +318,24 @@ public static class ConfigService
         SetupStore store,
         string runId,
         Func<ConfigPortDefinition, IReadOnlyList<LocatedConfigFile>>? locate = null,
-        Func<string, bool>? isRunning = null)
+        Func<string, bool>? isRunning = null,
+        RunJournalFile? journal = null)
     {
         ArgumentNullException.ThrowIfNull(port);
         ArgumentNullException.ThrowIfNull(written);
         ArgumentNullException.ThrowIfNull(store);
+        journal ??= new RunJournalFile(store, runId, "config-restore", DateTimeOffset.UtcNow);
         ConfigImportOutcome Outcome(ConfigImportStatus status, IReadOnlyList<WrittenConfigFile> files, string detail = "") =>
             new(port.Id, port.AppName, status, [], [], [], files, detail);
 
-        if ((isRunning ?? IsRunning)(ProcessName(port.Id)))
+        var running = isRunning ?? IsRunning;
+        if (AppRuns(port.Id, running))
         {
             return Outcome(ConfigImportStatus.SkippedAppRunning, [], $"{port.AppName} is running; close it and try again.");
         }
 
         var files = (locate ?? ConfigLocator.Locate)(port).ToDictionary(f => f.SourceId, StringComparer.Ordinal);
-        var plan = new List<(LocatedConfigFile File, byte[] Content, string BackupName)>();
+        var plan = new List<(LocatedConfigFile File, byte[] Current, byte[] Content, string BackupName)>();
         var changedSince = new List<string>();
         foreach (var w in written)
         {
@@ -293,10 +356,7 @@ public static class ConfigService
 
                 current = File.ReadAllBytes(located.Path);
                 // A backup the format cannot read (cut short, emptied, overwritten) is never put over a working file: the import only ever backed up a file it had parsed.
-                using (var reader = new StreamReader(new MemoryStream(backup), Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
-                {
-                    _ = MakeDocument(located.Format, reader.ReadToEnd()); // read as File.ReadAllText reads the file: a byte order mark is not part of the text
-                }
+                _ = MakeDocument(located.Format, Text(backup));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
@@ -320,7 +380,7 @@ public static class ConfigService
                 continue;
             }
 
-            plan.Add((file, backup, w.BackupName));
+            plan.Add((file, current, backup, w.BackupName));
         }
 
         var left = changedSince.Count == 0 ? ""
@@ -331,12 +391,14 @@ public static class ConfigService
         }
 
         var restored = new List<WrittenConfigFile>();
-        foreach (var (file, content, backupName) in plan)
+        foreach (var (file, current, content, backupName) in plan)
         {
             try
             {
-                store.ReplaceAppConfig(file.Path, content, runId, backupName);
-                restored.Add(new WrittenConfigFile(file.SourceId, backupName, Fingerprint(content)));
+                var entry = new WrittenConfigFile(file.SourceId, backupName, Fingerprint(content));
+                journal.Replacing(new RunJournalConfig(port.Id, port.AppName, entry, Fingerprint(current)));
+                store.ReplaceAppConfig(file.Path, content, runId, backupName, expected: current);
+                restored.Add(entry);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
@@ -345,10 +407,11 @@ public static class ConfigService
                 var stuck = new List<WrittenConfigFile>();
                 foreach (var done in restored)
                 {
-                    var original = plan.First(p => p.File.SourceId == done.SourceId).File.Path;
+                    var original = plan.First(p => p.File.SourceId == done.SourceId);
                     try
                     {
-                        store.ReplaceAppConfig(original, store.ReadBackupBytes(runId, done.BackupName) ?? throw new IOException("its copy is missing"), runId, done.BackupName + ".rollback");
+                        store.ReplaceAppConfig(original.File.Path, store.ReadBackupBytes(runId, done.BackupName) ?? throw new IOException("its copy is missing"), runId, done.BackupName + ".rollback",
+                            expected: original.Content, keepEarlier: false);
                     }
                     catch (Exception again) when (again is IOException or UnauthorizedAccessException)
                     {
@@ -361,15 +424,62 @@ public static class ConfigService
             }
         }
 
+        // The same look as after an import: an app that started meanwhile holds the imported settings and can save them again when it closes.
+        if (AppRuns(port.Id, running))
+        {
+            return Outcome(ConfigImportStatus.SkippedAppRunning, restored,
+                $"{port.AppName} started while its settings were being put back and can write the other ones back when it closes, so this isn't confirmed; close it and check its settings. {left}".TrimEnd());
+        }
+
+        var lost = restored.Where(r => !Holds(files[r.SourceId].Path, r.Sha256!)).Select(r => r.SourceId).ToList();
+        if (lost.Count > 0)
+        {
+            return Outcome(ConfigImportStatus.Failed, restored, $"The {string.Join(" and ", lost)} file isn't what was put back: something changed it right after the undo. {left}".TrimEnd());
+        }
+
         return changedSince.Count > 0
             ? Outcome(ConfigImportStatus.ChangedSince, restored, $"Partly restored from before {importRunId}. {left}")
             : Outcome(ConfigImportStatus.Applied, restored, $"Restored from before {importRunId}.");
     }
 
+    /// <summary>
+    /// Where a settings file that a run was about to replace stands now, for a run that never finished. A backup that is missing or cut short says the file was never touched: it is whole on the
+    /// disk before the write. Otherwise the file itself says it, and one that is neither as before nor as written, or can't be read, is <see cref="ChangeState.Other"/>.
+    /// </summary>
+    public static ChangeState Check(RunJournalConfig config, byte[]? backup, Func<ConfigPortDefinition, IReadOnlyList<LocatedConfigFile>>? locate = null)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        if (backup is null || !Same(Fingerprint(backup), config.BeforeSha256))
+        {
+            return ChangeState.NotMade;
+        }
+
+        if (ConfigCatalog.ById(config.PortId) is not { } port
+            || (locate ?? ConfigLocator.Locate)(port).FirstOrDefault(f => f.SourceId == config.File.SourceId) is not { Exists: true } file)
+        {
+            return ChangeState.Other;
+        }
+
+        try
+        {
+            var now = Fingerprint(File.ReadAllBytes(file.Path));
+            return Same(now, config.File.Sha256!) ? ChangeState.InPlace : Same(now, config.BeforeSha256) ? ChangeState.NotMade : ChangeState.Other;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return ChangeState.Other;
+        }
+
+        static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>The SHA-256 of a file's bytes, in hex, as recorded for each file a run writes.</summary>
     public static string Fingerprint(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 
-    /// <summary>Whether a process with this base name (no extension) is currently running, so writes can wait for it to close.</summary>
+    /// <summary>
+    /// Whether a process with this base name (no extension) is currently running, so writes can wait for it to close. When Windows can't say, the answer is yes: an app that can't be
+    /// ruled out isn't written behind.
+    /// </summary>
     public static bool IsRunning(string processBaseName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(processBaseName);
@@ -379,7 +489,7 @@ public static class ConfigService
         }
         catch (InvalidOperationException)
         {
-            return false;
+            return true;
         }
     }
 }

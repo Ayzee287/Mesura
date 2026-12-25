@@ -2,7 +2,7 @@
 # The sandbox has no winget, so the first step brings it (App Installer and its two dependencies from Microsoft); if that fails the scenario says so and stops: nothing is faked.
 #   1. winget present                      2. states before (Discord, Vencord, Autoruns)
 #   3. install Discord (mesura apps install --apply): the exit code, the files, whether the state says Installed, whether Discord is running by itself
-#   4. Vencord before Discord has ever been started (the Squirrel stub state), then its install: result, files, what mesura apps list says
+#   4. Vencord before Discord has ever been started (the Squirrel stub state), then Mesura's answer to an install of it (manual since 2026-12-23): result, files, what mesura apps list says
 #   5. Discord's and Vencord's configuration files: do they exist before the first start; export (backup) of what is there; import into a missing file; import after the first start
 #   6. the second start of Mesura (apps list again), repeated install (must not claim a new install), Autoruns install / repeat / state
 # The report states what each step really did; a step that could not run is INFO, never PASS.
@@ -22,6 +22,19 @@ function Mesura([string[]]$arguments, [int]$timeoutSec = 900) {
   $o = $p.StandardOutput.ReadToEndAsync(); $e = $p.StandardError.ReadToEndAsync()
   if (-not $p.WaitForExit($timeoutSec * 1000)) { try { Stop-Process -Id $p.Id -Force } catch { }; return [pscustomobject]@{ Exit = -1; Text = 'TIMEOUT'; Seconds = $timeoutSec } }
   [pscustomobject]@{ Exit = $p.ExitCode; Text = (($o.Result + "`n" + $e.Result).Trim()); Seconds = 0 }
+}
+# What the user does since 2026-12-23: Vencord is a manual entry (winget only copies its installer), so the official installer is fetched from the address on vencord.dev/download and run here.
+# The command-line form is used because nobody is here to click; it patches the same files. In the Sandbox only.
+function Install-VencordByHand {
+  $exe = Join-Path $work 'VencordInstallerCli.exe'
+  try {
+    if (-not (Test-Path $exe)) { Invoke-WebRequest 'https://github.com/Vencord/Installer/releases/latest/download/VencordInstallerCli.exe' -OutFile $exe -UseBasicParsing }
+    $p = Start-Process $exe -ArgumentList '-install', '-branch', 'stable' -PassThru -WindowStyle Hidden -RedirectStandardOutput "$work\vencord-installer.txt" -RedirectStandardError "$work\vencord-installer.err.txt"
+    $null = $p.Handle
+    if (-not $p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force; Info "the Vencord installer didn't finish in 180 s"; return }
+    Info "the official Vencord installer, run by hand: exit $($p.ExitCode)" ((Get-Content "$work\vencord-installer.txt", "$work\vencord-installer.err.txt" -ErrorAction SilentlyContinue | Select-Object -Last 4) -join ' | ')
+  }
+  catch { Info 'the official Vencord installer could not be fetched or run' $_.Exception.Message }
 }
 function Discord-Folders { @(Get-ChildItem $discordRoot -Directory -Filter 'app-*' -ErrorAction SilentlyContinue | Sort-Object Name) }
 function Discord-Procs { @(Get-Process Discord, Update -ErrorAction SilentlyContinue) }
@@ -78,7 +91,8 @@ $v = Mesura @('apps', 'install', '--id', 'vencord', '--apply') 900
 $v.Text | Out-File "$work\install-vencord.txt" -Encoding utf8
 Info "install vencord (Discord never started): exit $($v.Exit)" (($v.Text -split "`n" | Select-Object -Last 6) -join ' | ')
 $vAfter = StateOf 'vencord'
-Check '[4] Mesura does not say Vencord is Installed unless Discord really carries the patch' (($v.Exit -eq 0) -eq ($vAfter -eq 'installed')) "exit $($v.Exit), state '$vAfter'"
+Check '[4] Mesura leaves Vencord to the user: it says manual, names vencord.dev and reports nothing installed' ($v.Text -match 'manual\s+vencord' -and $v.Text -match 'https://vencord\.dev/download/' -and $vAfter -ne 'installed') "exit $($v.Exit), state '$vAfter'"
+Check '[4] nothing was started for it (no Vencord installer on this PC, no winget package)' (@(Get-ChildItem "$localData\Microsoft\WinGet\Packages" -Filter '*encord*' -ErrorAction SilentlyContinue).Count -eq 0 -and -not (Get-Process Vencord* -ErrorAction SilentlyContinue))
 $res = if (Discord-Folders) { Join-Path (Discord-Folders | Select-Object -Last 1).FullName 'resources' } else { '' }
 if ($res) { Info "resources: $((Get-ChildItem $res -ErrorAction SilentlyContinue | ForEach-Object Name) -join ',')" }
 
@@ -91,8 +105,7 @@ if (Test-Path $upd) {
   Start-Sleep 45   # Discord creates %APPDATA%\discord and downloads its modules at the first start; it stays signed out
   Info "after the first start: app-* $((Discord-Folders).Name -join ','), roaming discord folder $(Test-Path (Join-Path $roaming 'discord')), settings.json $(Test-Path (Join-Path $roaming 'discord\settings.json'))"
   Check '[5] the first start created the app-* folder' ((Discord-Folders).Count -gt 0)
-  $vFirst = StateOf 'vencord'
-  Info "Vencord state after the first start (installed before the app-* folder existed): '$vFirst'"
+  Check '[5] Vencord still reads as not installed after the first start' ((StateOf 'vencord') -eq '-') (StateOf 'vencord')
   # The window is open and signed out: that is the state "Discord running" for the config tests
   $running = [bool](Get-Process Discord -ErrorAction SilentlyContinue)
   $imp = Mesura @('config', 'list')
@@ -107,6 +120,15 @@ if (Test-Path $upd) {
   }
   Get-Process Discord -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 5
   Check '[5] Discord is closed for the next steps' (-not (Get-Process Discord -ErrorAction SilentlyContinue))
+  Install-VencordByHand
+  $vHand = StateOf 'vencord'
+  Check '[5] installed by hand with the official installer, Vencord reads installed in Mesura' ($vHand -eq 'installed') "state '$vHand'"
+  $v3 = Mesura @('apps', 'install', '--id', 'vencord', '--apply')
+  Check '[5] an install of a Vencord that is there says already done, not manual' ($v3.Text -match 'already done\s+vencord') (($v3.Text -split "`n" | Select-Object -Last 3) -join ' | ')
+  # Vencord writes its settings file when Discord first runs with it.
+  Start-Process $upd -ArgumentList '--processStart', 'Discord.exe' | Out-Null; Start-Sleep 40
+  Get-Process Discord -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 5
+  Info "Vencord's settings file after a start with it: $(Test-Path (Join-Path $roaming 'Vencord\settings\settings.json'))"
   $exp2 = Mesura @('config', 'export', '--out', "$work\bundle-closed.json")
   Info "config export with Discord closed: exit $($exp2.Exit)" (($exp2.Text -split "`n" | Select-Object -Last 4) -join ' | ')
   if (Test-Path "$work\bundle-closed.json") { Info "bundle size $((Get-Item "$work\bundle-closed.json").Length) bytes" }
@@ -180,8 +202,9 @@ if ($f5d -and (StateOf 'vencord') -eq 'installed' -and -not (Get-Process Discord
   Check '[5d] Discord itself still reads installed' ((StateOf 'discord') -eq 'installed') (StateOf 'discord')
   $re = Mesura @('apps', 'install', '--id', 'vencord', '--apply') 900
   $re.Text | Out-File "$work\reinstall-vencord.txt" -Encoding utf8
-  Info "re-install vencord: exit $($re.Exit)" (($re.Text -split "`n" | Select-Object -Last 6) -join ' | ')
-  Check '[5d] installing Vencord again patches the new folder (loader in place, original archive kept)' ((StateOf 'vencord') -eq 'installed' -and (Test-Path (Join-Path $res5 '_app.asar'))) "exit $($re.Exit)"
+  Check '[5d] after the update Mesura leaves the new patch to the user again (manual, nothing patched)' ($re.Text -match 'manual\s+vencord' -and (StateOf 'vencord') -eq '-') (($re.Text -split "`n" | Select-Object -Last 3) -join ' | ')
+  Install-VencordByHand
+  Check '[5d] the official installer run again patches the new folder, and Mesura reads it (loader in place, original archive kept)' ((StateOf 'vencord') -eq 'installed' -and (Test-Path (Join-Path $res5 '_app.asar')))
   $re2 = Mesura @('apps', 'install', '--id', 'vencord', '--apply') 900
   Check '[5d] a second install says it is already there' ($re2.Text -match 'already|nothing|skip') (($re2.Text -split "`n" | Select-Object -Last 3) -join ' | ')
   # the old folder is what Discord's updater would remove
@@ -203,7 +226,7 @@ if ((Test-Path $appExe) -and (Test-Path $vs) -and (Test-Path $ds) -and -not (Get
   $v1.autoUpdate = -not [bool]$v1.autoUpdate; $d1.BACKGROUND_COLOR = '#102030'
   ($v1 | ConvertTo-Json -Depth 50) | Set-Content $vs -Encoding utf8; ($d1 | ConvertTo-Json -Depth 50) | Set-Content $ds -Encoding utf8
   $H1v = (Get-FileHash $vs).Hash; $H1d = (Get-FileHash $ds).Hash
-  Remove-Item (Join-Path $env:LOCALAPPDATA 'Mesura\Setup\app-settings.json') -ErrorAction SilentlyContinue
+  Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Mesura\Setup') -Filter 'app-settings*' -ErrorAction SilentlyContinue | Remove-Item   # the file and its last good copy, or the values come back
   $proc = Start-Process $appExe -ArgumentList '--no-elevate' -PassThru
   $dl = (Get-Date).AddSeconds(60); while ($proc.MainWindowHandle -eq 0 -and (Get-Date) -lt $dl) { Start-Sleep -Milliseconds 400; $proc.Refresh() }
   Start-Sleep -Seconds 8

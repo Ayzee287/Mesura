@@ -18,11 +18,28 @@ public sealed record RunJournalHeader(string Kind, int SchemaVersion, string Run
 /// <summary>One change of one operation, kept before the change was made.</summary>
 public sealed record RunJournalEntry(string OperationId, string Name, Activation Activation, RecordedChange Change);
 
+/// <summary>
+/// One settings file of an app, written before Mesura replaces it (an import or its undo). Like the record it names the file by its port source and holds no path and no value:
+/// <paramref name="BeforeSha256"/> is the file as it was (and as its backup is), the written file's own SHA-256 what it becomes.
+/// </summary>
+public sealed record RunJournalConfig(string PortId, string AppName, WrittenConfigFile File, string BeforeSha256);
+
+/// <summary>The line a settings file is kept in; a build from before it skips the line, as it does a damaged one.</summary>
+internal sealed record RunJournalConfigLine(RunJournalConfig Config);
+
 /// <summary>A journal as read back: its header, every whole entry, and whether the last line was cut off (the process died while writing it).</summary>
-public sealed record ParsedRunJournal(RunJournalHeader Header, IReadOnlyList<RunJournalEntry> Entries, bool Torn);
+public sealed record ParsedRunJournal(RunJournalHeader Header, IReadOnlyList<RunJournalEntry> Entries, bool Torn)
+{
+    /// <summary>The settings files the run was about to replace, once each.</summary>
+    public IReadOnlyList<RunJournalConfig> Config { get; init; } = [];
+}
 
 /// <summary>What recovering one journal found: changes in place (kept for undo), never made (dropped), and neither (kept, undo decides).</summary>
-public sealed record RunJournalFindings(int InPlace, int NotMade, int Other, int AlreadyRecorded);
+public sealed record RunJournalFindings(int InPlace, int NotMade, int Other, int AlreadyRecorded)
+{
+    /// <summary>The apps' settings files the record names: replaced by the run and still so, or not to be told.</summary>
+    public int Config { get; init; }
+}
 
 /// <summary>
 /// The journal of a run in progress (0.8, crash-safe runs): <c>history\&lt;run&gt;\journal.jsonl</c>, one JSON object per line, the header first,
@@ -37,6 +54,34 @@ public static class RunJournal
     /// <summary>The suffix of the record rebuilt from an interrupted run's journal: <c>&lt;run id&gt;-interrupted</c>.</summary>
     public const string RecoveredSuffix = "-interrupted";
 
+    /// <summary>
+    /// The id of the <paramref name="time"/>th record rebuilt for one run (from 1): <c>-interrupted</c>, <c>-interrupted-2</c>, … A setup keeps one run id over all its sittings, so it can be
+    /// interrupted more than once, and each interruption's changes need a record of their own to be undone from.
+    /// </summary>
+    public static string RecoveredId(string runId, int time)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(runId);
+        ArgumentOutOfRangeException.ThrowIfLessThan(time, 1);
+        return time == 1 ? runId + RecoveredSuffix : $"{runId}{RecoveredSuffix}-{time.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+    }
+
+    /// <summary>The run a rebuilt record was made from, or <c>null</c> when <paramref name="recordId"/> isn't a rebuilt record's.</summary>
+    public static string? RecoveredFrom(string recordId)
+    {
+        ArgumentNullException.ThrowIfNull(recordId);
+        var at = recordId.LastIndexOf(RecoveredSuffix, StringComparison.Ordinal);
+        if (at <= 0)
+        {
+            return null;
+        }
+
+        var rest = recordId.AsSpan(at + RecoveredSuffix.Length);
+        return rest.IsEmpty || (rest[0] == '-' && int.TryParse(rest[1..], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _)) ? recordId[..at] : null;
+    }
+
+    /// <summary>The run a record belongs to: itself, or for a record rebuilt after an interruption the run it was made from.</summary>
+    public static string Family(string recordId) => RecoveredFrom(recordId) ?? recordId;
+
     public static string HeaderLine(string runId, string operation, string startedUtc, int processId, long processStartTicks)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(runId);
@@ -50,6 +95,13 @@ public static class RunJournal
         ArgumentException.ThrowIfNullOrWhiteSpace(operationId);
         ArgumentNullException.ThrowIfNull(change);
         return JsonSerializer.Serialize(new RunJournalEntry(operationId, name ?? operationId, activation, change), RunJournalJsonContext.Default.RunJournalEntry);
+    }
+
+    /// <summary>The line for a settings file that is about to be replaced.</summary>
+    public static string ConfigLine(RunJournalConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        return JsonSerializer.Serialize(new RunJournalConfigLine(config), RunJournalJsonContext.Default.RunJournalConfigLine);
     }
 
     /// <summary>
@@ -82,6 +134,7 @@ public static class RunJournal
         }
 
         var entries = new List<RunJournalEntry>();
+        var config = new Dictionary<(string, string), RunJournalConfig>();
         var torn = false;
         foreach (var line in lines.Skip(1))
         {
@@ -92,6 +145,13 @@ public static class RunJournal
                     entries.Add(entry);
                     continue;
                 }
+
+                if (JsonSerializer.Deserialize(line, RunJournalJsonContext.Default.RunJournalConfigLine) is
+                    { Config: { PortId.Length: > 0, BeforeSha256.Length: > 0, File: { SourceId.Length: > 0, BackupName.Length: > 0, Sha256.Length: > 0 } } file })
+                {
+                    config[(file.PortId, file.File.SourceId)] = file;
+                    continue;
+                }
             }
             catch (JsonException)
             {
@@ -100,8 +160,11 @@ public static class RunJournal
             torn = true;
         }
 
-        return new ParsedRunJournal(header, entries, torn);
+        return new ParsedRunJournal(header, entries, torn) { Config = [.. config.Values] };
     }
+
+    /// <summary>The detail of an app whose settings file was replaced and Mesura stopped before it could look at the result.</summary>
+    public const string ConfigUnknownNote = "Mesura stopped after it had started writing these settings and before it could check them, so whether all of them are in place isn't known. The file from before is kept.";
 
     /// <summary>1.0 F3 (F3-05): the step detail's words for a change kept with <see cref="RecordedChange.LeftForUndo"/>.</summary>
     public const string LeftForUndoNote = "Undo reads all of it in a new session and puts back what differs.";
@@ -117,13 +180,25 @@ public static class RunJournal
     /// record still says Written). Such a change reading as before is not dropped: it is kept marked <see cref="RecordedChange.LeftForUndo"/> (counted with <see cref="RunJournalFindings.Other"/>),
     /// so Undo can reach the writer's own undo, which reads all of it. Only an interrupted apply is asked; an interrupted undo's changes are recovered as before.
     /// </para>
+    /// <para>
+    /// <paramref name="checkConfig"/> says the same of an app's settings file the run was about to replace. What is kept is never called applied: the run ended before its own check, and of an
+    /// app with two files perhaps only one was written.
+    /// </para>
     /// </summary>
     public static SetupRun? Recover(ParsedRunJournal journal, Func<RecordedChange, ChangeState> check, SetupRun? existing, string recoveredUtc, out RunJournalFindings findings,
-        Func<RecordedChange, bool>? leftForUndo = null)
+        Func<RecordedChange, bool>? leftForUndo = null, Func<RunJournalConfig, ChangeState>? checkConfig = null)
     {
         ArgumentNullException.ThrowIfNull(journal);
         ArgumentNullException.ThrowIfNull(check);
-        var recorded = existing?.WindowsSteps.SelectMany(s => s.Changes.Select(c => (s.OperationId, c))).ToHashSet() ?? [];
+        // A record that ended before this journal began holds an earlier sitting of the same run. The same change in it was made then, put back since and made again: it isn't "already recorded".
+        if (existing is not null && string.CompareOrdinal(existing.FinishedUtc, journal.Header.StartedUtc) < 0)
+        {
+            existing = null;
+        }
+
+        // The same holds for one change of a record that spans several sittings: made before this journal began, it can be the equal of a journaled one but not the same. A journal has no such time.
+        var recorded = existing?.WindowsSteps.SelectMany(s => s.Changes.Where(c => c.WrittenUtc is null || string.CompareOrdinal(c.WrittenUtc, journal.Header.StartedUtc) >= 0)
+            .Select(c => (s.OperationId, c with { WrittenUtc = null }))).ToHashSet() ?? [];
         var revert = journal.Header.Operation is "windows-revert" or "undo" or "config-restore";
 
         // Only an interrupted apply keeps a change left for undo: an interrupted undo's change reading as before was never put back, and the original run's record still holds its undo.
@@ -159,8 +234,15 @@ public static class RunJournal
             }
         }
 
-        findings = new RunJournalFindings(inPlace, notMade, other, already);
-        if (kept.Count == 0)
+        // An app's settings files the run's own record doesn't name (its backup and what it wrote) and that aren't as they were before the run.
+        var config = journal.Config
+            .Where(f => existing?.Config.Any(c => c.PortId.Equals(f.PortId, StringComparison.OrdinalIgnoreCase) && c.Written.Contains(f.File)) != true)
+            .Where(f => (checkConfig?.Invoke(f) ?? ChangeState.Other) != ChangeState.NotMade)
+            .GroupBy(f => f.PortId, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new ConfigImportOutcome(g.Key, g.First().AppName, ConfigImportStatus.Failed, [], [], [], [.. g.Select(f => f.File)], $"{g.First().AppName}: {ConfigUnknownNote}"))
+            .ToList();
+        findings = new RunJournalFindings(inPlace, notMade, other, already) { Config = config.Sum(c => c.Written.Count) };
+        if (kept.Count == 0 && config.Count == 0)
         {
             return null;
         }
@@ -182,7 +264,8 @@ public static class RunJournal
             .ToList();
 
         var header = journal.Header;
-        return SetupRun.Create(header.RunId + RecoveredSuffix, revert ? "windows-revert" : "windows-apply", null, header.StartedUtc, recoveredUtc, [], [], steps)
+        var operation = steps.Count > 0 ? !revert ? "windows-apply" : config.Count > 0 ? "undo" : "windows-revert" : revert ? "config-restore" : "config-import";
+        return SetupRun.Create(header.RunId + RecoveredSuffix, operation, null, header.StartedUtc, recoveredUtc, [], config, steps)
             with { Interrupted = true };
     }
 }
@@ -190,4 +273,5 @@ public static class RunJournal
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
 [JsonSerializable(typeof(RunJournalHeader))]
 [JsonSerializable(typeof(RunJournalEntry))]
+[JsonSerializable(typeof(RunJournalConfigLine))]
 internal sealed partial class RunJournalJsonContext : JsonSerializerContext;

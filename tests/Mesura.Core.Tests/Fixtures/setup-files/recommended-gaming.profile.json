@@ -1,0 +1,37 @@
+{
+  "kind": "Mesura.SetupProfile",
+  "schemaVersion": 1,
+  "name": "my-pc",
+  "description": "Saved from a PC by Mesura on 2026-12-24.",
+  "windows": [
+    "power.mesura-balanced-plan",
+    "privacy.diagnostic-data-required",
+    "telemetry.ceip-policy-off",
+    "telemetry.application-telemetry-off",
+    "telemetry.inventory-collector-off",
+    "telemetry.limit-diagnostic-logs",
+    "telemetry.limit-dump-collection",
+    "tasks.ceip-off",
+    "privacy.no-advertising-id",
+    "privacy.no-tailored-experiences",
+    "privacy.no-language-list",
+    "notifications.no-feedback-prompts",
+    "notifications.no-tips-and-suggestions",
+    "notifications.no-setup-nags",
+    "lockscreen.no-spotlight-ads",
+    "start.no-recommendations",
+    "start.no-account-notifications",
+    "suggestions.no-third-party-in-spotlight",
+    "search.no-highlights-policy",
+    "tasks.feedback-off",
+    "repair.ncsi-active-probing",
+    "repair.threaded-dpc",
+    "network.preset-realtek-ethernet",
+    "gaming.game-mode-on",
+    "input.accessibility-shortcuts-off"
+  ],
+  "savedWith": "1.1.0-preview.1",
+  "levels": [
+    "recommended-gaming"
+  ]
+}

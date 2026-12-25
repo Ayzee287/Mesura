@@ -25,9 +25,9 @@ public static class Tone
     {
         Ok or Warn or Danger or Muted or Info or Accent or Neutral => state!.ToLowerInvariant(),
         "installed" or "applied" or "already done" or "reverted" or "succeeded" or "already installed" or "done" => Ok,
-        "partly applied" or "partial" or "needs admin" or "waiting" or "run again" or "incomplete" or "restart needed" => Warn,
+        "partly applied" or "partial" or "needs admin" or "waiting" or "run again" or "incomplete" or "restart needed" or "not confirmed" or "by hand" => Warn,
         "blocked" or "failed" or "unknown" or "no winget" or "needs attention" => Danger,
-        "not applicable" or "n/a" or "cancelled" or "can't detect" or "checking…" or "left as is" => Muted,
+        "not applicable" or "n/a" or "cancelled" or "can't detect" or "checking…" or "left as is" or "stopped" => Muted,
         "guided" or "manual" or "info" or "to finish" => Info,
         "would change" => Accent,
         _ => Neutral,

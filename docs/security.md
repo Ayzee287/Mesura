@@ -22,7 +22,7 @@ checked against something that is.
 | NVIDIA Profile Inspector (export/import of driver profiles), NVCleanstall | the tool, started by an elevated Mesura (inherits the token) | a per-user winget package (`%LOCALAPPDATA%\Microsoft\WinGet\Packages`) or the tool's own install folder | **Real**, same class as the first row | NVCleanstall: refused when its folder can be changed by a non-administrator (it installs to Program Files). NVIDIA Profile Inspector: **no longer refused, and not run as it is either**: see "NVIDIA Profile Inspector in a user folder" below |
 | `winget` (installing apps, runtimes) | `winget.exe`, resolved by name through the program's folder, the current folder and the user's PATH (which has a user-writable `WindowsApps` folder) | PATH | **Real** for the cases where Mesura runs winget itself with its own token (when it runs as the signed-in user's de-elevated copy, from the shell's token, the user's own rights apply) | An elevated launch names the file: only a winget in a protected folder, or the genuine App Execution Alias in the user's `WindowsApps` folder (a reparse point), is started; the first winget on the PATH is the one judged, relative PATH entries are skipped (`WingetLocator`) |
 | Windows tools (`powercfg`, `bcdedit`, `schtasks`, `Get-MMAgent`, restore point, DISM/Appx) | Windows' own executables | started by full path under `%SystemRoot%\System32` | none (not searched through `PATH`) | unchanged |
-| Reading `app-settings.json`, `pending-setup.json`, saved profiles | data, not code | the user's data folder | reviewed: `pending-setup.json` is written but never read back; `app-settings.json` holds preferences and ids that are looked up in the built-in catalog, a chosen profile file's contents are applied to the user's own application settings through the built-in config catalog, and the NVIDIA profile file is only imported as driver settings | no change needed; nothing in these files names a program to run or a registry path |
+| Reading `app-settings.json` (and its copy `app-settings.last-good.json`), `pending-setup.json`, saved profiles | data, not code | the user's data folder | reviewed: `pending-setup.json` is written but never read back; `app-settings.json` holds preferences and ids that are looked up in the built-in catalog, a chosen profile file's contents are applied to the user's own application settings through the built-in config catalog, and the NVIDIA profile file is only imported as driver settings | no change needed; nothing in these files names a program to run or a registry path |
 
 ## NVIDIA Profile Inspector in a user folder (2026-11-02)
 
@@ -91,7 +91,7 @@ machine-wide settings stay "needs administrator", which the window explains (bel
 
 | Install | Where | Administrator rights | What works |
 |---|---|---|---|
-| Per user (default) | `%LOCALAPPDATA%\Programs\Mesura` or any folder users can write | never requested; Mesura says why | everything that needs no administrator rights; machine-wide settings, activation, NVIDIA profile import, all-users updates are skipped or declined with a stated reason |
+| Per user (a silent install's default; the wizard selects all users) | `%LOCALAPPDATA%\Programs\Mesura` or any folder users can write | never requested; Mesura says why | everything that needs no administrator rights; machine-wide settings, activation, NVIDIA profile import, all-users updates are skipped or declined with a stated reason |
 | All users | `Program Files\Mesura` (`ALLUSERS=1`) | requested at start (UAC) | everything, including administrative operations |
 
 **How the interface says it** (every place that used to say "restart as administrator" now says the true thing in a per-user install, through one rule, `Loc.AdminKey`: a `.PerUser` variant of the string):
@@ -102,7 +102,7 @@ machine-wide settings stay "needs administrator", which the window explains (bel
 - Tweaks, Debloat, Profiles and the other lists: the "Needs administrator" tag has a tooltip: restart as administrator (all-users install, not elevated) or install for all users (per-user install);
 - Activation: the note above the cards;
 - NVIDIA step of Setup: "needs administrator rights, which a per-user install never uses: install Mesura for all users";
-- the tray start-up prompt and the start-up prompt are simply not shown.
+- at start: a message says that this copy never asks for administrator rights and how to get full access, until "Don't show this again" is ticked; Windows' prompt never comes.
   In an all-users install none of this changes: the original strings are used.
 
 ## The machine-wide updater, in order

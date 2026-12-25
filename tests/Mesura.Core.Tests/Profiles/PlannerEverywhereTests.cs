@@ -205,6 +205,20 @@ public sealed class PlannerEverywhereTests
         Assert.Single(both.NotHere, e => e.OperationId == "gpu.amd-anti-lag-on");
     }
 
+    [Fact]
+    public void A_setting_one_level_gives_to_every_pc_is_restored_even_where_another_level_gives_it_to_some_hardware_only()
+    {
+        // Found by the round trip through two Windows (2026-12-24): Balanced Mesura is Mesura Reference's plan on any PC and Maximum's only on a two-die X3D. A saved setup naming it was
+        // refused on every other PC, the one it was saved on included.
+        var here = PlanningContext.Reading(Catalog, Hardware(gpu: GpuMaker.Nvidia), Pc());
+
+        var restored = Setup([], ["power.mesura-balanced-plan"]).ResolveWindows(here);
+        Assert.Equal(["power.mesura-balanced-plan"], restored.Operations.Select(o => o.Id));
+
+        // With Maximum in the setup that level decides, as before: its own plan, not this one. An owner's hardware restriction holds whatever a level says.
+        Assert.DoesNotContain(Setup([LevelPlanning.MaximumId], ["power.mesura-balanced-plan"]).ResolveWindows(here).Operations, o => o.Id == "power.mesura-balanced-plan");
+    }
+
     // ---- dual-CCD X3D: a synthetic, test-only profile (the real composition is a later phase) ------------------------------------------------------------------
 
     /// <summary>

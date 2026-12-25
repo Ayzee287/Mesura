@@ -17,6 +17,9 @@ public enum FollowUpKind
 
     /// <summary>A step Mesura doesn't do (an app installed by hand).</summary>
     ByHand,
+
+    /// <summary>A step, or the rest of a run, not done because the user stopped it (product quality, Phase 1, D-5).</summary>
+    Stopped,
 }
 
 /// <summary>One thing left to do after a run, in words for the user.</summary>
@@ -53,8 +56,15 @@ public static class RunFollowUp
                 case InstallStatus.Manual:
                     items.Add(new(FollowUpKind.ByHand, $"{name}: {app.Detail}"));
                     break;
+                case InstallStatus.Blocked:
+                    // D-106: not started on purpose because it can't work here; the detail says why and how to install it by hand.
+                    items.Add(new(FollowUpKind.ByHand, $"{name} wasn't started here: {app.Detail}"));
+                    break;
                 case InstallStatus.SucceededRebootRequired:
                     items.Add(new(FollowUpKind.Finish, $"Restart Windows to finish installing {name}."));
+                    break;
+                case InstallStatus.NotConfirmed:
+                    items.Add(new(FollowUpKind.RunAgain, $"{name}: {app.Detail}"));
                     break;
             }
         }
@@ -64,7 +74,21 @@ public static class RunFollowUp
             switch (config.Status)
             {
                 case ConfigImportStatus.SkippedAppRunning:
-                    items.Add(new(FollowUpKind.RunAgain, $"{config.AppName} was running, so its settings weren't written. Close it, then run again."));
+                    // One Vencord serves every Discord on the PC: what has to be closed is each of them.
+                    var (runs, close) = config.PortId.Equals("vencord", StringComparison.OrdinalIgnoreCase)
+                        ? ("Discord", "Close every Discord (Stable, PTB and Canary)")
+                        : (config.AppName, "Close it");
+                    var undo = run.Operation is "undo" or "config-restore";
+                    items.Add(new(FollowUpKind.RunAgain, !config.NotConfirmed
+                        ? undo
+                        ? $"{runs} was running, so {(runs == config.AppName ? "its" : $"{config.AppName}'s")} settings weren't put back. {close}, then undo it again."
+                        : $"{runs} was running, so {(runs == config.AppName ? "its" : $"{config.AppName}'s")} settings weren't written. {close}, then run again."
+                        : undo
+                        ? $"{config.AppName}: not confirmed. {runs} started while the settings were being put back and can write the other ones back when it closes. {close}, then check the settings."
+                        : $"{config.AppName}: not confirmed. {runs} started while the settings were being written and can write its old ones back when it closes. {close}, then run again."));
+                    break;
+                case ConfigImportStatus.Failed when config.Written.Count > 0:
+                    items.Add(new(FollowUpKind.Problem, config.Detail.Length > 0 ? config.Detail : $"{config.AppName}'s settings aren't what was written."));
                     break;
                 case ConfigImportStatus.Failed:
                     items.Add(new(FollowUpKind.Problem, $"{config.AppName}'s settings couldn't be imported: {config.Detail}"));
@@ -108,7 +132,18 @@ public static class RunFollowUp
                 case StepState.Waiting or StepState.Pending:
                     items.Add(new(FollowUpKind.RunAgain, $"{SetupStepName(step.Kind)} isn't finished yet. Continue the setup in Mesura."));
                     break;
+                case StepState.Stopped:
+                    items.Add(new(FollowUpKind.Stopped, $"{SetupStepName(step.Kind)} wasn't done: the setup was stopped before it."));
+                    break;
+                case StepState.Partial:
+                    items.Add(new(FollowUpKind.Problem, $"{SetupStepName(step.Kind)}: {step.Detail}"));
+                    break;
             }
+        }
+
+        if (run.Stopped == true)
+        {
+            items.Add(new(FollowUpKind.Stopped, "The run was stopped, so the rest of it wasn't done. Run it again to do what is left."));
         }
 
         var applied = run.WindowsSteps.Where(w => w.Status is WindowsOpStatus.Applied or WindowsOpStatus.Reverted).ToList();
@@ -118,12 +153,18 @@ public static class RunFollowUp
         return items;
     }
 
-    /// <summary>How the run went as a whole: a failure needs attention; otherwise anything to run again makes it incomplete.</summary>
+    /// <summary>
+    /// How the run went as a whole, the one verdict the Setup page, Activity, the tray and the CLI all use: a failure needs attention; then a setup the user
+    /// stopped reads as stopped (never as done); then anything to run again, or an app to install by hand, makes it incomplete; otherwise it succeeded.
+    /// An app left to install by hand counts (S-09, D-106): a run whose apps are all to be installed by hand installed nothing, and "succeeded" would say
+    /// otherwise. An undo that left a changed settings file alone (also by hand) still reads as succeeded: it did what an undo should.
+    /// </summary>
     public static RunStatus Status(SetupRun run)
     {
         var items = For(run, id => id);
         return items.Any(i => i.Kind == FollowUpKind.Problem) ? RunStatus.NeedsAttention
-            : items.Any(i => i.Kind == FollowUpKind.RunAgain) ? RunStatus.Incomplete
+            : items.Any(i => i.Kind == FollowUpKind.Stopped) ? RunStatus.Stopped
+            : items.Any(i => i.Kind == FollowUpKind.RunAgain) || run.Apps.Any(a => a.Status is InstallStatus.Manual or InstallStatus.Blocked) ? RunStatus.Incomplete
             : RunStatus.Succeeded;
     }
 

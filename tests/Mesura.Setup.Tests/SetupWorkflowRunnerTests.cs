@@ -41,6 +41,16 @@ public sealed class SetupWorkflowRunnerTests : IDisposable
 
         public Action<string>? OnInstall { get; set; }
 
+        /// <summary>A package's exit code (0 when not set); a package in <see cref="NeverRegisters"/> exits 0 but never shows as installed afterwards.</summary>
+        public Dictionary<string, int> Exit { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public HashSet<string> NeverRegisters { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Whether an installer started here would get an administrator token (MQ-03); unknown by default, as on a PC Mesura can't read.</summary>
+        public bool? SeesAdministrator { get; set; }
+
+        public bool? InstallerSeesAdministrator(AppPackage package) => SeesAdministrator;
+
         public bool IsAvailable() => true;
 
         public WingetRunResult List(AppPackage package) => Installed.Contains(package.WingetId)
@@ -60,9 +70,14 @@ public sealed class SetupWorkflowRunnerTests : IDisposable
         public WingetRunResult Install(AppPackage package, Action<string>? onOutput, CancellationToken cancellationToken)
         {
             Ran.Add(package.WingetId);
-            Installed.Add(package.WingetId);
+            var code = Exit.GetValueOrDefault(package.WingetId);
+            if (code == 0 && !NeverRegisters.Contains(package.WingetId))
+            {
+                Installed.Add(package.WingetId);
+            }
+
             OnInstall?.Invoke(package.WingetId);
-            return new WingetRunResult(true, 0);
+            return new WingetRunResult(true, code);
         }
     }
 
@@ -256,11 +271,12 @@ public sealed class SetupWorkflowRunnerTests : IDisposable
     /// <summary>A PC for a setup; <paramref name="battery"/> is what Windows says about a system battery (<c>null</c>: unread).</summary>
     private (SetupContext Context, FakeWinget Winget, FakeNvidia Nvidia, SetupStore Store) Pc(bool? battery = false)
     {
-        var winget = new FakeWinget();
+        // D-3 (2026-12-17): Mesura no longer installs NVCleanstall, so the user installed it by hand before the setup; a test of the missing tool removes it.
+        var winget = new FakeWinget { Installed = { "TechPowerUp.NVCleanstall" } };
         var nvidia = new FakeNvidia(winget);
         var store = new SetupStore(Path.Combine(_dir, "store"));
         var pc = new FakeRegistry();
-        var context = new SetupContext(new AppInstallService(winget), AppCatalog.Default, WindowsCatalog.Default, new WindowsConfigurator(pc, pc), store,
+        var context = new SetupContext(new AppInstallService(winget) { RecheckDelays = [] }, AppCatalog.Default, WindowsCatalog.Default, new WindowsConfigurator(pc, pc), store,
             nvidia, () => _now = _now.AddMinutes(1), ConfigBundle: null, Locate: _ => [], IsRunning: _ => false, ReadBattery: () => battery, NvidiaBackups: Vault());
         return (context, winget, nvidia, store);
     }
@@ -381,7 +397,7 @@ public sealed class SetupWorkflowRunnerTests : IDisposable
 
         // First sitting: everything up to the driver, which waits for the user in NVCleanstall.
         var first = SetupWorkflowRunner.Run(Everything(), context, null, CancellationToken.None);
-        Assert.Equal(["Microsoft.VCRedist.2013.x64", "Brave.Brave", "Orbmu2k.nvidiaProfileInspector", "TechPowerUp.NVCleanstall"], winget.Ran);
+        Assert.Equal(["Microsoft.VCRedist.2013.x64", "Brave.Brave", "Orbmu2k.nvidiaProfileInspector"], winget.Ran);
         Assert.Equal([StepState.Done, StepState.Done, StepState.Done, StepState.Done, StepState.Waiting, StepState.Pending],
             first.Setup.Steps.Select(s => s.State));
         Assert.Equal(1, nvidia.Launches);
@@ -398,7 +414,7 @@ public sealed class SetupWorkflowRunnerTests : IDisposable
 
         // Second sitting: only the restore runs; nothing is installed again; the backup is merged back and verified.
         var second = SetupWorkflowRunner.Run(finished.Setup, context, null, CancellationToken.None);
-        Assert.Equal(4, winget.Ran.Count);
+        Assert.Equal(3, winget.Ran.Count);
         Assert.Equal(StepState.Done, second.Setup.Step(StepKind.NvidiaRestore)!.State);
         Assert.Single(nvidia.Imported);
         Assert.Contains("10240", nvidia.Profiles, StringComparison.Ordinal);
@@ -408,7 +424,7 @@ public sealed class SetupWorkflowRunnerTests : IDisposable
         // One record for the whole setup, with every step.
         var run = SetupRun.FromJson(store.ReadRunRecord(first.Setup.RunId)!);
         Assert.Equal("setup", run.Operation);
-        Assert.Equal(4, run.Apps.Count);
+        Assert.Equal(3, run.Apps.Count); // the runtime, Brave and Profile Inspector; NVCleanstall was installed by hand (D-3)
         Assert.Single(run.WindowsSteps);
         Assert.Equal([StepKind.NvidiaBackup, StepKind.NvidiaDriver, StepKind.NvidiaRestore], run.SetupSteps.Select(s => s.Kind));
         Assert.All(run.SetupSteps, s => Assert.Equal(StepState.Done, s.State));
@@ -458,6 +474,37 @@ public sealed class SetupWorkflowRunnerTests : IDisposable
         Assert.Empty(sitting.Run.Config);
         Assert.Empty(sitting.KeptSettings);
         Assert.Equal(RunStatus.Succeeded, RunFollowUp.Status(sitting.Run));
+    }
+
+    /// <summary>An unfinished setup this build can't read (a newer Mesura's, a damaged one) isn't offered, and a new setup is about to take its place: it is kept beside it first.</summary>
+    [Theory]
+    [InlineData("""{ "kind": "Mesura.PendingSetup", "schemaVersion": 99 }""")]
+    [InlineData("{ half")]
+    public void A_new_setup_never_writes_over_an_unfinished_one_it_cannot_read(string earlier)
+    {
+        var (context, _, _, store) = Pc();
+        store.WritePendingSetup(earlier);
+
+        var sitting = SetupWorkflowRunner.Run(Plan(new SetupStep(StepKind.NvidiaDriver, [])), context, null, CancellationToken.None);
+
+        Assert.Null(sitting.SaveError);
+        Assert.NotNull(SetupWorkflowRunner.Pending(store));
+        Assert.Equal(earlier, File.ReadAllText(Assert.Single(Directory.EnumerateFiles(store.Root, "pending-setup.unreadable-*.json"))));
+    }
+
+    [Fact]
+    public void A_setup_does_not_start_while_the_unfinished_one_cannot_even_be_kept()
+    {
+        var (context, winget, _, store) = Pc();
+        store.WritePendingSetup("{ half");
+        using (File.Open(Path.Combine(store.Root, "pending-setup.json"), FileMode.Open, FileAccess.Read, FileShare.Delete))
+        {
+            var sitting = SetupWorkflowRunner.Run(Plan(new SetupStep(StepKind.Apps, ["brave"])), context, null, CancellationToken.None);
+            Assert.NotNull(sitting.SaveError);
+        }
+
+        Assert.Empty(winget.Ran);
+        Assert.Equal("{ half", store.ReadPendingSetup());
     }
 
     [Fact]
@@ -541,6 +588,28 @@ public sealed class SetupWorkflowRunnerTests : IDisposable
 
         Assert.Contains("upgrade Orbmu2k.nvidiaProfileInspector", winget.Ran);
         Assert.Equal(StepState.Done, end.Step(StepKind.NvidiaBackup)!.State); // the user never had to do anything
+    }
+
+    [Fact]
+    public void Without_nvcleanstall_the_driver_step_stops_says_where_to_get_it_and_installs_nothing()
+    {
+        // Product quality, D-3: winget's NVCleanstall package points at a download TechPowerUp no longer serves, so the catalog makes it a manual entry. The backup
+        // still runs (it is useful on its own); the driver step neither runs winget for NVCleanstall nor opens anything, and says why and where to get it.
+        var (context, winget, nvidia, _) = Pc();
+        winget.Installed.Remove("TechPowerUp.NVCleanstall");
+        nvidia.Automation = new NvAutomationOutcome(true, true, "must not be reached");
+
+        var end = SetupWorkflowRunner.Run(Plan(new SetupStep(StepKind.NvidiaBackup, []), new SetupStep(StepKind.NvidiaDriver, [])), context, null, CancellationToken.None).Setup;
+
+        Assert.Equal(StepState.Done, end.Step(StepKind.NvidiaBackup)!.State);
+        var driver = end.Step(StepKind.NvidiaDriver)!;
+        Assert.Equal(StepState.Failed, driver.State);
+        Assert.Contains("NVCleanstall isn't installed", driver.Detail, StringComparison.Ordinal);
+        Assert.Contains("the driver wasn't changed", driver.Detail, StringComparison.Ordinal);
+        Assert.Contains("https://www.techpowerup.com/download/techpowerup-nvcleanstall/", driver.Detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("TechPowerUp.NVCleanstall", winget.Ran);
+        Assert.Null(nvidia.AutomatedFor);
+        Assert.Equal(0, nvidia.Launches);
     }
 
     [Fact]
@@ -652,8 +721,34 @@ public sealed class SetupWorkflowRunnerTests : IDisposable
         Assert.Equal(ConfigImportStatus.Applied, brave.Status);
     }
 
+    /// <summary>S-06: the app its own installer started meanwhile can write its old settings back, so the set-up isn't confirmed and the step isn't done.</summary>
     [Fact]
-    public void Discarding_a_setup_that_waited_marks_the_waiting_step_in_its_record()
+    public void An_app_that_starts_while_it_is_being_set_up_leaves_the_step_partly_done()
+    {
+        var winget = new FakeWinget();
+        var store = new SetupStore(Path.Combine(_dir, "store"));
+        var prefs = Path.Combine(_dir, "Brave", "Preferences");
+        Directory.CreateDirectory(Path.GetDirectoryName(prefs)!);
+        winget.OnInstall = _ => File.WriteAllText(prefs, "{}");
+        var looks = 0;
+        var context = new SetupContext(new AppInstallService(winget), AppCatalog.Default, WindowsCatalog.Default, null, store, new FakeNvidia(winget), () => _now,
+            Mesura.Core.Config.ConfigDefaults.Bundle("2026-10-23T12:00:00Z"),
+            Locate: port => port.Id == "brave" ? [new Mesura.Setup.Windows.Config.LocatedConfigFile("main", Mesura.Core.Config.Format.Json, prefs, File.Exists(prefs))] : [],
+            IsRunning: _ => looks++ > 0);
+
+        var end = SetupWorkflowRunner.Run(Plan(new SetupStep(StepKind.Apps, ["brave"])), context, null, CancellationToken.None);
+
+        Assert.True(Assert.Single(end.Run.Config).NotConfirmed);
+        Assert.Equal(StepState.Partial, end.Setup.Step(StepKind.Apps)!.State);
+        Assert.False(end.Run.Ok);
+    }
+
+    /// <summary>
+    /// Product quality Phase 1 (D-5), replacing the test that pinned a discarded step as "skipped" (which <see cref="SetupRun.ChangedNothing"/> and Activity
+    /// then read as done): a step the user discarded is "stopped by you", not done and not "nothing to do", and the run says so as a whole.
+    /// </summary>
+    [Fact]
+    public void Discarding_a_setup_that_waited_records_the_waiting_step_as_stopped_by_the_user_never_as_done()
     {
         var (context, _, _, store) = Pc();
         var waiting = SetupWorkflowRunner.Run(Plan(new SetupStep(StepKind.NvidiaDriver, [])), context, null, CancellationToken.None);
@@ -663,8 +758,161 @@ public sealed class SetupWorkflowRunnerTests : IDisposable
 
         Assert.Null(store.ReadPendingSetup());
         var run = SetupRun.FromJson(store.ReadRunRecord(waiting.Setup.RunId)!);
-        Assert.Equal(StepState.Skipped, Assert.Single(run.SetupSteps).State);
-        Assert.NotEqual(RunStatus.Incomplete, RunFollowUp.Status(run));
+        var step = Assert.Single(run.SetupSteps);
+        Assert.Equal(StepState.Stopped, step.State);
+        Assert.False(step.Ok);
+        Assert.Contains("discarded", step.Detail, StringComparison.Ordinal);
+        Assert.False(run.ChangedNothing);
+        Assert.Equal(RunStatus.Stopped, RunFollowUp.Status(run));
+        Assert.Equal("stopped", StepWords.Run(RunFollowUp.Status(run)));
+        Assert.Equal(FollowUpKind.Stopped, Assert.Single(RunFollowUp.For(run, id => id)).Kind);
+    }
+
+    [Fact]
+    public void Discarding_after_some_steps_succeeded_keeps_what_they_did_and_names_every_step_left_as_stopped()
+    {
+        var (context, _, _, store) = Pc();
+        var setup = Plan(new SetupStep(StepKind.Apps, ["brave"]), new SetupStep(StepKind.NvidiaBackup, []), new SetupStep(StepKind.NvidiaDriver, []),
+            new SetupStep(StepKind.NvidiaRestore, []));
+        var first = SetupWorkflowRunner.Run(setup, context, null, CancellationToken.None);
+        Assert.Equal(StepState.Waiting, first.Setup.Step(StepKind.NvidiaDriver)!.State);
+
+        SetupWorkflowRunner.Discard(store);
+
+        var run = SetupRun.FromJson(store.ReadRunRecord(setup.RunId)!);
+        Assert.Equal(InstallStatus.Succeeded, run.Apps.Single(a => a.AppId == "brave").Status);         // what was done stays recorded as done
+        Assert.Equal(StepState.Done, run.SetupSteps.Single(s => s.Kind == StepKind.NvidiaBackup).State);
+        Assert.Equal(StepState.Stopped, run.SetupSteps.Single(s => s.Kind == StepKind.NvidiaDriver).State);  // waiting when discarded
+        Assert.Equal(StepState.Stopped, run.SetupSteps.Single(s => s.Kind == StepKind.NvidiaRestore).State); // never started, still named
+        Assert.Equal(RunStatus.Stopped, RunFollowUp.Status(run));
+        Assert.Equal(2, RunFollowUp.For(run, id => id).Count(f => f.Kind == FollowUpKind.Stopped));
+    }
+
+    [Fact]
+    public void Discarding_a_setup_whose_steps_failed_still_needs_attention_first()
+    {
+        var (context, winget, _, store) = Pc();
+        winget.Exit["Brave.Brave"] = unchecked((int)0x8A150101);
+        var setup = Plan(new SetupStep(StepKind.Apps, ["brave"]), new SetupStep(StepKind.NvidiaDriver, []));
+        SetupWorkflowRunner.Run(setup, context, null, CancellationToken.None);
+
+        SetupWorkflowRunner.Discard(store);
+
+        var run = SetupRun.FromJson(store.ReadRunRecord(setup.RunId)!);
+        Assert.Equal(StepState.Stopped, run.SetupSteps.Single(s => s.Kind == StepKind.NvidiaDriver).State);
+        Assert.Equal(RunStatus.NeedsAttention, RunFollowUp.Status(run)); // a failure outranks the stop: it is the one that needs the user
+    }
+
+    [Fact]
+    public void A_cancelled_sitting_is_recorded_as_unfinished_and_the_resumed_setup_replaces_the_mark_with_the_steps_outcome()
+    {
+        var (context, winget, _, store) = Pc();
+        using var cancel = new CancellationTokenSource();
+        winget.OnInstall = id =>
+        {
+            if (id == "Microsoft.VCRedist.2013.x64")
+            {
+                cancel.Cancel();
+            }
+        };
+        var setup = Plan(new SetupStep(StepKind.Runtimes, ["vcredist-2013-x64", "vcredist-2013-x86"]), new SetupStep(StepKind.Apps, ["brave"]));
+
+        SetupWorkflowRunner.Run(setup, context, null, cancel.Token);
+
+        var stopped = SetupRun.FromJson(store.ReadRunRecord(setup.RunId)!);
+        Assert.Equal(StepState.Pending, stopped.SetupSteps.Single(s => s.Kind == StepKind.Runtimes).State);
+        Assert.NotEqual(RunStatus.Succeeded, RunFollowUp.Status(stopped)); // Activity never says "Done" for a sitting the user stopped
+        Assert.NotNull(store.ReadPendingSetup());
+
+        winget.OnInstall = null;
+        var resumed = SetupWorkflowRunner.Run(SetupWorkflowRunner.Pending(store)!, context, null, CancellationToken.None);
+
+        Assert.True(resumed.Setup.Finished);
+        var run = SetupRun.FromJson(store.ReadRunRecord(setup.RunId)!);
+        Assert.Equal(StepState.Done, run.SetupSteps.Single(s => s.Kind == StepKind.Runtimes).State);
+        Assert.Equal(RunStatus.Succeeded, RunFollowUp.Status(run));
+    }
+
+    [Fact]
+    public void A_sitting_cancelled_before_it_did_anything_leaves_no_record()
+    {
+        var (context, winget, _, store) = Pc();
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+
+        SetupWorkflowRunner.Run(Plan(new SetupStep(StepKind.Apps, ["brave"])), context, null, cancel.Token);
+
+        Assert.Empty(winget.Ran);
+        Assert.Empty(store.ListRuns());
+    }
+
+    [Fact]
+    public void An_apps_step_where_some_apps_installed_and_one_failed_is_partly_done_not_failed_and_not_done()
+    {
+        var (context, winget, _, store) = Pc();
+        winget.Exit["Spotify.Spotify"] = unchecked((int)0x8A150101);
+        var setup = Plan(new SetupStep(StepKind.Apps, ["brave", "spotify"]));
+
+        var sitting = SetupWorkflowRunner.Run(setup, context, null, CancellationToken.None);
+
+        var step = sitting.Setup.Step(StepKind.Apps)!;
+        Assert.Equal(StepState.Partial, step.State);
+        Assert.Contains("1 app(s) installed", step.Detail, StringComparison.Ordinal);
+        Assert.Contains("1 failed", step.Detail, StringComparison.Ordinal);
+        var run = SetupRun.FromJson(store.ReadRunRecord(setup.RunId)!);
+        Assert.Equal(InstallStatus.Succeeded, run.Apps.Single(a => a.AppId == "brave").Status);
+        Assert.Equal(InstallStatus.Failed, run.Apps.Single(a => a.AppId == "spotify").Status);
+        Assert.Equal(RunStatus.NeedsAttention, RunFollowUp.Status(run));
+    }
+
+    [Fact]
+    public void An_apps_step_where_every_app_failed_is_failed()
+    {
+        var (context, winget, _, _) = Pc();
+        winget.Exit["Brave.Brave"] = unchecked((int)0x8A150101);
+
+        var sitting = SetupWorkflowRunner.Run(Plan(new SetupStep(StepKind.Apps, ["brave"])), context, null, CancellationToken.None);
+
+        Assert.Equal(StepState.Failed, sitting.Setup.Step(StepKind.Apps)!.State);
+    }
+
+    [Fact]
+    public void An_install_winget_called_successful_that_is_not_found_afterwards_is_not_confirmed_and_the_step_is_not_done()
+    {
+        var (context, winget, _, store) = Pc();
+        winget.NeverRegisters.Add("Spotify.Spotify");
+        var setup = Plan(new SetupStep(StepKind.Apps, ["brave", "spotify"]));
+
+        var sitting = SetupWorkflowRunner.Run(setup, context, null, CancellationToken.None);
+
+        Assert.Equal(StepState.Partial, sitting.Setup.Step(StepKind.Apps)!.State);
+        Assert.Contains("1 not confirmed", sitting.Setup.Step(StepKind.Apps)!.Detail, StringComparison.Ordinal);
+        var run = SetupRun.FromJson(store.ReadRunRecord(setup.RunId)!);
+        var spotify = run.Apps.Single(a => a.AppId == "spotify");
+        Assert.Equal(InstallStatus.NotConfirmed, spotify.Status);
+        Assert.NotEqual(RunStatus.Succeeded, RunFollowUp.Status(run));
+        Assert.Equal("not confirmed", StepWords.Install(spotify.Status));
+    }
+
+    [Fact]
+    public void An_apps_step_where_one_app_could_not_be_started_here_counts_it_with_the_apps_to_install_by_hand_and_the_run_waits_on_the_user()
+    {
+        // D-106 / S0-07: Spotify's installer refuses administrator rights and every program here gets them, so nothing is started for it.
+        var (context, winget, _, store) = Pc();
+        winget.SeesAdministrator = true;
+        var setup = Plan(new SetupStep(StepKind.Apps, ["brave", "spotify"]));
+
+        var sitting = SetupWorkflowRunner.Run(setup, context, null, CancellationToken.None);
+
+        var step = sitting.Setup.Step(StepKind.Apps)!;
+        Assert.Equal(StepState.Done, step.State);
+        Assert.Contains("1 app(s) installed", step.Detail, StringComparison.Ordinal);
+        Assert.Contains("1 to install by hand", step.Detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("failed", step.Detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("Spotify.Spotify", winget.Ran);
+        var run = SetupRun.FromJson(store.ReadRunRecord(setup.RunId)!);
+        Assert.Equal(InstallStatus.Blocked, run.Apps.Single(a => a.AppId == "spotify").Status);
+        Assert.Equal(RunStatus.Incomplete, RunFollowUp.Status(run));
     }
 
     private static PendingSetup NvidiaPlan(string runId) => PendingSetup.Create(runId, "2026-10-24T12:00:00Z", null, "none",

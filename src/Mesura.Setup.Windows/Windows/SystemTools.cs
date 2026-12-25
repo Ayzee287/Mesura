@@ -177,24 +177,46 @@ public sealed class SystemTools : ISystemSettingSource, Mesura.Platform.Windows.
             return null; // bcdedit needs administrator rights to read the store
         }
 
-        if (!elements.TryGetValue(name.ToLowerInvariant(), out var raw))
-        {
-            return "absent";
-        }
-
-        // bcdedit prints booleans in the display language; only the English words are recognised, anything else is
-        // reported as it is (so the change is refused rather than guessed).
-        return raw.ToLowerInvariant();
+        return BcdValue(name, elements.TryGetValue(name.ToLowerInvariant(), out var raw) ? raw : null);
     }
+
+    /// <summary>
+    /// One element's value as Mesura knows it: <c>absent</c> when bcdedit doesn't list it, the value in lower case when it is one Mesura can read and give back
+    /// (<see cref="SystemSetting.Allowed"/>), and otherwise <c>null</c>, unknown (product quality S-03). bcdedit prints booleans in the display language
+    /// (a Russian Windows is expected to print a word other than "Yes"/"No"); such a word is never translated or guessed, so the operation reads "couldn't check" and
+    /// Apply refuses it as unreadable instead of failing on a value it can't restore. A language-independent reading (WMI <c>BcdStore</c>) is option O-05.
+    /// </summary>
+    internal static string? BcdValue(string name, string? raw) =>
+        raw is null ? "absent" : SystemSetting.IsAllowed("bcd", name, raw.Trim()) ? raw.Trim().ToLowerInvariant() : null;
 
     private static Dictionary<string, string>? ParseBcd()
     {
         var (code, output) = Run("bcdedit.exe", ["/enum", "{current}"]);
-        if (code != 0)
+        return BcdElements(code, output);
+    }
+
+    /// <summary>
+    /// The elements of a listing Mesura recognises, or <c>null</c> (unknown) for any other answer: bcdedit failed or could not start, printed nothing, or printed
+    /// something without the identifier line every <c>bcdedit /enum {current}</c> listing starts with (a message or another layout). Only a recognised listing
+    /// may read an element it lacks as "absent" (Windows' default): from any other answer that would claim a value nobody read (Validation Gate 1, S-03).
+    /// The identifier line is found by its value, <c>{current}</c>, not by its label: bcdedit prints that label in the display language ("идентификатор" on
+    /// Russian Windows: message 0x01001024 of ru-RU <c>bcdedit.exe.mui</c>), while the element names and Yes/No are not in its language resources at all
+    /// (they are text inside <c>bcdedit.exe</c>; read on Windows 11 26200, not observed on a Russian desktop).
+    /// </summary>
+    internal static Dictionary<string, string>? BcdElements(int exitCode, string output)
+    {
+        if (exitCode != 0)
         {
             return null;
         }
 
+        var elements = ParseBcdOutput(output);
+        return elements.Values.Any(v => v.Equals("{current}", StringComparison.OrdinalIgnoreCase)) ? elements : null;
+    }
+
+    /// <summary><c>bcdedit /enum {current}</c>'s lines "name   value" (two or more spaces between); headings, rules and continuation lines are skipped.</summary>
+    internal static Dictionary<string, string> ParseBcdOutput(string output)
+    {
         var elements = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var line in output.Split('\n'))
         {

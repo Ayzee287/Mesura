@@ -1,5 +1,5 @@
 @echo off
-rem Collects the read-only Mesura 0.6 check into a zip on your Desktop. It asks Windows for administrator rights once (UAC): one of the checks needs them.
+rem Collects the read-only Mesura check into a zip on your Desktop. It asks Windows for administrator rights once (UAC): one of the checks needs them.
 rem Read Collect-MesuraStableCheck.ps1 first if you like: it changes nothing and sends nothing.
 rem Elevation: "fltmc" succeeds only in an elevated process and, unlike "net session", does not need the Server service. (Possible cause of the endless console opening and closing seen on
 rem 2026-11-04: with the Server service stopped "net session" fails even when elevated, so the old check relaunched forever; not confirmed.) The "elevated" argument allows one relaunch only.

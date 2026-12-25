@@ -74,11 +74,11 @@ public sealed partial class WindowsWriter : IWindowsWriter
         RequireProcessIsUser();
 
         // The name was checked against a plain pattern, so it is safe inside the quotes.
-        var code = Run("WindowsPowerShell\\v1.0\\powershell.exe",
+        var run = Run("WindowsPowerShell\\v1.0\\powershell.exe",
             ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", $"Remove-AppxPackage -Package '{packageFullName}' -ErrorAction Stop"]);
-        if (code != 0)
+        if (run.Code != 0)
         {
-            throw new InvalidOperationException($"Windows couldn't remove {name} (exit code {code}); it may be a system app.");
+            throw Failed(run, $"Windows couldn't remove {name} (exit code {run.Code}); it may be a system app.");
         }
     }
 
@@ -91,11 +91,11 @@ public sealed partial class WindowsWriter : IWindowsWriter
 
         RequireProcessIsUser();
 
-        var code = Run("WindowsPowerShell\\v1.0\\powershell.exe",
+        var run = Run("WindowsPowerShell\\v1.0\\powershell.exe",
             ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", $"Add-AppxPackage -RegisterByFamilyName -MainPackage '{packageFamilyName}' -ErrorAction Stop"]);
-        if (code != 0)
+        if (run.Code != 0)
         {
-            throw new InvalidOperationException($"Windows has no copy of {packageFamilyName} left to register; install it again from the Microsoft Store (exit code {code}).");
+            throw Failed(run, $"Windows has no copy of {packageFamilyName} left to register; install it again from the Microsoft Store (exit code {run.Code}).");
         }
     }
 
@@ -221,32 +221,32 @@ public sealed partial class WindowsWriter : IWindowsWriter
             throw new ArgumentException($"'{name}' is not a feature name.", nameof(name));
         }
 
-        var code = Run("dism.exe", ["/Online", enabled ? "/Enable-Feature" : "/Disable-Feature", $"/FeatureName:{name}", "/NoRestart", "/Quiet"]);
-        return code switch
+        var run = Run("dism.exe", ["/Online", enabled ? "/Enable-Feature" : "/Disable-Feature", $"/FeatureName:{name}", "/NoRestart", "/Quiet"]);
+        return run.Code switch
         {
             0 => false,
             DismRestartRequired => true,
-            _ => throw new InvalidOperationException($"DISM couldn't {(enabled ? "enable" : "disable")} {name} (exit code {code}).")
+            _ => throw new InvalidOperationException($"DISM couldn't {(enabled ? "enable" : "disable")} {name} (exit code {run.Code}).")
         };
     }
 
     public void CreatePowerScheme(string schemeGuid)
     {
         var guid = Guid.Parse(schemeGuid).ToString("D");
-        var code = Run("powercfg.exe", ["/duplicatescheme", guid, guid]);
-        if (code != 0)
+        var run = Run("powercfg.exe", ["/duplicatescheme", guid, guid]);
+        if (run.Code != 0)
         {
-            throw new InvalidOperationException($"powercfg couldn't install the power scheme {guid} (exit code {code}).");
+            throw Failed(run, $"powercfg couldn't install the power scheme {guid} (exit code {run.Code}).");
         }
     }
 
     public void ActivatePowerScheme(string schemeGuid)
     {
         var guid = Guid.Parse(schemeGuid).ToString("D");
-        var code = Run("powercfg.exe", ["/setactive", guid]);
-        if (code != 0)
+        var run = Run("powercfg.exe", ["/setactive", guid]);
+        if (run.Code != 0)
         {
-            throw new InvalidOperationException($"powercfg couldn't make {guid} active (exit code {code}).");
+            throw Failed(run, $"powercfg couldn't make {guid} active (exit code {run.Code}).");
         }
     }
 
@@ -259,17 +259,17 @@ public sealed partial class WindowsWriter : IWindowsWriter
             throw new ArgumentException("A power scheme's name and description are plain text.", nameof(name));
         }
 
-        var code = Run("powercfg.exe", ["/duplicatescheme", source, destination]);
-        if (code != 0)
+        var run = Run("powercfg.exe", ["/duplicatescheme", source, destination]);
+        if (run.Code != 0)
         {
-            throw new InvalidOperationException($"powercfg couldn't copy the power scheme {source} (exit code {code}).");
+            throw Failed(run, $"powercfg couldn't copy the power scheme {source} (exit code {run.Code}).");
         }
 
         string[] rename = description.Length == 0 ? ["/changename", destination, name] : ["/changename", destination, name, description];
-        code = Run("powercfg.exe", rename);
-        if (code != 0)
+        run = Run("powercfg.exe", rename);
+        if (run.Code != 0)
         {
-            throw new InvalidOperationException($"powercfg couldn't name the power scheme {destination} (exit code {code}).");
+            throw Failed(run, $"powercfg couldn't name the power scheme {destination} (exit code {run.Code}).");
         }
     }
 
@@ -310,29 +310,62 @@ public sealed partial class WindowsWriter : IWindowsWriter
 
     private static void RunAdapterCommand(string cmdlet, string interfaceGuid, bool waitForLink)
     {
+        var run = Run("WindowsPowerShell\\v1.0\\powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", AdapterScript(cmdlet, interfaceGuid, waitForLink)], utf8: true);
+        if (AdapterFailure(run.Code, run.Text) is { } failure)
+        {
+            throw failure;
+        }
+    }
+
+    /// <summary>
+    /// The PowerShell the adapter writes run (internal for tests). Product quality, Phase 1 (MQ-07): a terminating error is caught and written as one line Mesura
+    /// can read: the error's category and fully qualified id (never translated, so they classify the failure on any display language), its HRESULT and its
+    /// message (in the display language, for the technical details only). Exit 3: the adapter didn't come back up; exit 4: the adapter isn't listed.
+    /// </summary>
+    internal static string AdapterScript(string cmdlet, string interfaceGuid, bool waitForLink)
+    {
         var wait = waitForLink
             ? "; $end = (Get-Date).AddSeconds(40); do { Start-Sleep -Milliseconds 500; $up = (Get-NetAdapter | Where-Object { $_.InterfaceGuid -eq $guid }).Status -eq 'Up' } until ($up -or (Get-Date) -gt $end); if (-not $up) { exit 3 }"
             : "";
-        var script = $"$ErrorActionPreference = 'Stop'; $guid = '{interfaceGuid}'; $wasUp = (Get-NetAdapter | Where-Object {{ $_.InterfaceGuid -eq $guid }}).Status -eq 'Up'; "
-            + $"Get-NetAdapter | Where-Object {{ $_.InterfaceGuid -eq $guid }} | {cmdlet}{(waitForLink ? wait.Replace("if (-not $up)", "if ($wasUp -and -not $up)", StringComparison.Ordinal) : "")}";
-        var code = Run("WindowsPowerShell\\v1.0\\powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script]);
-        if (code != 0)
-        {
-            throw new InvalidOperationException(code == 3
-                ? "The adapter didn't come back up within 40 seconds of the change."
-                : $"Windows couldn't change the adapter (exit code {code}); the driver may not accept the value.");
-        }
+        var body = $"$guid = '{interfaceGuid}'; $adapter = Get-NetAdapter | Where-Object {{ $_.InterfaceGuid -eq $guid }}; if (-not $adapter) {{ exit 4 }}; $wasUp = $adapter.Status -eq 'Up'; "
+            + $"$adapter | {cmdlet}{(waitForLink ? wait.Replace("if (-not $up)", "if ($wasUp -and -not $up)", StringComparison.Ordinal) : "")}";
+        return Guarded(body);
     }
+
+    /// <summary>PowerShell that runs <paramref name="body"/> stopping at the first error, which it writes as the one error line <see cref="ToolErrors.Parse"/> reads (internal for tests).</summary>
+    internal static string Guarded(string body) =>
+        "$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; try { " + body + " } catch { $e = $_; "
+        + "[Console]::Error.WriteLine('" + ToolErrors.Marker + "|' + $e.CategoryInfo.Category + '|' + $e.FullyQualifiedErrorId + '|' + ('{0:X8}' -f $e.Exception.HResult) + '|' + ($e.Exception.Message -replace '[\\r\\n|]+', ' ')); exit 1 }";
+
+    /// <summary>What an adapter script's exit code and error output mean (internal for tests): <c>null</c> when it succeeded, otherwise the failure with its cause.</summary>
+    internal static WindowsWriteException? AdapterFailure(int exitCode, string text) => exitCode switch
+    {
+        0 => null,
+        3 => new WindowsWriteException("The adapter didn't come back up within 40 seconds of the change.", WindowsFailure.AdapterNotBack, NonEmpty(text)),
+        4 => new WindowsWriteException("Windows no longer lists this adapter, so nothing was changed.", WindowsFailure.ToolFailed, NonEmpty(text)),
+        _ => ToolErrors.Parse(text) is { } error
+            ? new WindowsWriteException(
+                $"Windows refused the change (exit code {exitCode}): {ToolErrors.Explain(ToolErrors.Classify(error.Category, error.ErrorId))} [{error.Category}; {error.ErrorId}; 0x{error.HResult}]",
+                ToolErrors.Classify(error.Category, error.ErrorId), NonEmpty(error.Message))
+            : new WindowsWriteException($"Windows refused the change (exit code {exitCode}): {ToolErrors.Explain(WindowsFailure.ToolFailed)}", WindowsFailure.ToolFailed, NonEmpty(text)),
+    };
+
+    private static string? NonEmpty(string text) => text.Length > 0 ? text : null;
+
+    /// <summary>A tool's exit code and the start of what it wrote (its error output, else its output), bounded, for the technical details.</summary>
+    private readonly record struct ToolRun(int Code, string Text);
+
+    private static WindowsWriteException Failed(ToolRun run, string message) => new(message, WindowsFailure.ToolFailed, run.Text.Length > 0 ? run.Text : null);
 
     public void SetSchemeValue(string scheme, string subgroup, string setting, uint value, bool dc)
     {
         var s = Guid.Parse(scheme).ToString("D");
         var g = Guid.Parse(subgroup).ToString("D");
         var p = Guid.Parse(setting).ToString("D");
-        var code = Run("powercfg.exe", [dc ? "/setdcvalueindex" : "/setacvalueindex", s, g, p, value.ToString(CultureInfo.InvariantCulture)]);
-        if (code != 0)
+        var run = Run("powercfg.exe", [dc ? "/setdcvalueindex" : "/setacvalueindex", s, g, p, value.ToString(CultureInfo.InvariantCulture)]);
+        if (run.Code != 0)
         {
-            throw new InvalidOperationException($"powercfg couldn't set {p} in the power scheme {s} (exit code {code}).");
+            throw Failed(run, $"powercfg couldn't set {p} in the power scheme {s} (exit code {run.Code}).");
         }
     }
 
@@ -341,17 +374,17 @@ public sealed partial class WindowsWriter : IWindowsWriter
         var s = Guid.Parse(scheme).ToString("D");
         var g = Guid.Parse(subgroup).ToString("D");
         var p = Guid.Parse(setting).ToString("D");
-        var code = Run("powercfg.exe", ["/setacvalueindex", s, g, p, acValue.ToString(CultureInfo.InvariantCulture)]);
-        if (code != 0)
+        var run = Run("powercfg.exe", ["/setacvalueindex", s, g, p, acValue.ToString(CultureInfo.InvariantCulture)]);
+        if (run.Code != 0)
         {
-            throw new InvalidOperationException($"powercfg couldn't set {p} (exit code {code}).");
+            throw Failed(run, $"powercfg couldn't set {p} (exit code {run.Code}).");
         }
 
         // Re-apply whichever plan is active so the new value takes effect, without switching plans.
-        code = Run("powercfg.exe", ["/setactive", "SCHEME_CURRENT"]);
-        if (code != 0)
+        run = Run("powercfg.exe", ["/setactive", "SCHEME_CURRENT"]);
+        if (run.Code != 0)
         {
-            throw new InvalidOperationException($"powercfg couldn't re-apply the active plan (exit code {code}).");
+            throw Failed(run, $"powercfg couldn't re-apply the active plan (exit code {run.Code}).");
         }
     }
 
@@ -362,10 +395,10 @@ public sealed partial class WindowsWriter : IWindowsWriter
             throw new ArgumentException($"'{path}' is not one of Windows' own scheduled tasks.", nameof(path));
         }
 
-        var code = Run("schtasks.exe", ["/Change", "/TN", path, enabled ? "/ENABLE" : "/DISABLE"]);
-        if (code != 0)
+        var run = Run("schtasks.exe", ["/Change", "/TN", path, enabled ? "/ENABLE" : "/DISABLE"]);
+        if (run.Code != 0)
         {
-            throw new InvalidOperationException($"schtasks couldn't turn {path} {(enabled ? "on" : "off")} (exit code {code}).");
+            throw new InvalidOperationException($"schtasks couldn't turn {path} {(enabled ? "on" : "off")} (exit code {run.Code}).");
         }
     }
 
@@ -379,20 +412,20 @@ public sealed partial class WindowsWriter : IWindowsWriter
         string[] arguments = name.Equals("heuristics", StringComparison.OrdinalIgnoreCase)
             ? ["interface", "tcp", "set", "heuristics", value.ToLowerInvariant()]
             : ["interface", "tcp", "set", "global", $"{name.ToLowerInvariant()}={value.ToLowerInvariant()}"];
-        var code = Run("netsh.exe", arguments);
-        if (code != 0)
+        var run = Run("netsh.exe", arguments);
+        if (run.Code != 0)
         {
-            throw new InvalidOperationException($"netsh couldn't set the TCP setting {name} to {value} (exit code {code}).");
+            throw Failed(run, $"netsh couldn't set the TCP setting {name} to {value} (exit code {run.Code}).");
         }
     }
 
     public void DeletePowerScheme(string schemeGuid)
     {
         var guid = Guid.Parse(schemeGuid).ToString("D");
-        var code = Run("powercfg.exe", ["/delete", guid]);
-        if (code != 0)
+        var run = Run("powercfg.exe", ["/delete", guid]);
+        if (run.Code != 0)
         {
-            throw new InvalidOperationException($"powercfg couldn't delete the power scheme {guid} (exit code {code}).");
+            throw Failed(run, $"powercfg couldn't delete the power scheme {guid} (exit code {run.Code}).");
         }
     }
 
@@ -424,8 +457,11 @@ public sealed partial class WindowsWriter : IWindowsWriter
 #pragma warning restore RS0030
     }
 
-    /// <summary>Runs a System32 tool with fixed arguments and returns its exit code.</summary>
-    private static int Run(string tool, IReadOnlyList<string> arguments)
+    /// <summary>
+    /// Runs a System32 tool with fixed arguments and returns its exit code with the start of its error output (else its output), so a failure can say what the
+    /// tool said (product quality, Phase 1, MQ-07; before, the text was drained and dropped). <paramref name="utf8"/>: the tool writes UTF-8 (the adapter script sets it).
+    /// </summary>
+    private static ToolRun Run(string tool, IReadOnlyList<string> arguments, bool utf8 = false)
     {
         var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, tool))
         {
@@ -434,6 +470,11 @@ public sealed partial class WindowsWriter : IWindowsWriter
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
+        if (utf8)
+        {
+            info.StandardOutputEncoding = System.Text.Encoding.UTF8;
+            info.StandardErrorEncoding = System.Text.Encoding.UTF8;
+        }
         foreach (var argument in arguments)
         {
             info.ArgumentList.Add(argument);
@@ -454,18 +495,21 @@ public sealed partial class WindowsWriter : IWindowsWriter
             throw new InvalidOperationException($"{tool} could not be started: {e.Message}", e);
         }
 
-        // Drain both pipes so a chatty tool can't block on a full buffer; the text itself isn't needed.
-        _ = process.StandardOutput.ReadToEndAsync();
-        _ = process.StandardError.ReadToEndAsync();
+        // Both pipes are drained so a chatty tool can't block on a full buffer; what they hold is kept for a failure's technical details.
+        var output = process.StandardOutput.ReadToEndAsync();
+        var errors = process.StandardError.ReadToEndAsync();
         if (!process.WaitForExit(ToolTimeout))
         {
 #pragma warning disable RS0030 // Stopping the tool this class started, after its timeout (class remarks).
             process.Kill(entireProcessTree: true);
 #pragma warning restore RS0030
-            throw new InvalidOperationException($"{tool} did not finish within {ToolTimeout.TotalMinutes:0} minutes and was stopped.");
+            throw new WindowsWriteException($"{tool} did not finish within {ToolTimeout.TotalMinutes:0} minutes and was stopped.", WindowsFailure.TimedOut);
         }
 
-        return process.ExitCode;
+        process.WaitForExit(); // lets the redirected pipes finish
+        var text = errors.Wait(TimeSpan.FromSeconds(5)) && errors.Result.Trim().Length > 0 ? errors.Result
+            : output.Wait(TimeSpan.FromSeconds(5)) ? output.Result : "";
+        return new ToolRun(process.ExitCode, ToolErrors.Bounded(text));
     }
 
     [GeneratedRegex("^[A-Za-z0-9._-]{1,128}$", RegexOptions.CultureInvariant)]

@@ -129,7 +129,7 @@ public sealed class RedesignBackendTests : IDisposable
         store.WriteAppSettings("""{"language":"ru"}""");
         store.WriteAppSettings("""{"language":"en"}""");
 
-        Assert.Equal("""{"language":"en"}""", store.ReadAppSettings());
+        Assert.Equal("""{"language":"en"}"""u8.ToArray(), store.ReadAppSettings());
         Assert.DoesNotContain(Directory.EnumerateFiles(store.Root), f => f.EndsWith(".mesura-tmp", StringComparison.Ordinal));
     }
 
@@ -156,11 +156,13 @@ public sealed class RedesignBackendTests : IDisposable
     /// Whether a level is in place, judged as <see cref="ProfileRunner.Capture"/> judges it (0.9): on the level as planned for this hardware, from these
     /// evaluations (a stand-in Windows answers only the planner's own questions).
     /// </summary>
-    private static bool InPlace(WindowsPreset level, IEnumerable<OperationEvaluation> windows, Mesura.Core.Hardware.HardwareProfile? hardware)
+    private static bool InPlace(WindowsPreset level, IEnumerable<OperationEvaluation> windows, Mesura.Core.Hardware.HardwareProfile? hardware) =>
+        Mesura.Core.Profiles.LevelPlanning.InPlace(level, Planning(windows, hardware));
+
+    private static Mesura.Core.Profiles.PlanningContext Planning(IEnumerable<OperationEvaluation> windows, Mesura.Core.Hardware.HardwareProfile? hardware)
     {
         var byId = windows.ToDictionary(w => w.Operation.Id, StringComparer.OrdinalIgnoreCase);
-        return Mesura.Core.Profiles.LevelPlanning.InPlace(level,
-            new Mesura.Core.Profiles.PlanningContext(WindowsCatalog.Default, hardware, new TestPlanning.EmptyWindows(), id => byId.GetValueOrDefault(id)));
+        return new(WindowsCatalog.Default, hardware, new TestPlanning.EmptyWindows(), id => byId.GetValueOrDefault(id));
     }
 
     [Fact]
@@ -175,9 +177,12 @@ public sealed class RedesignBackendTests : IDisposable
         var hardware = TestPlanning.Desktop();
 
         Assert.True(InPlace(maximum, laptop, hardware));
-        var profile = SetupProfile.FromMachine("pc", "", [], laptop, null, [maximum]);
+        var level = Mesura.Core.Profiles.LevelPlanning.SavedLevel(maximum, Planning(laptop, hardware))!;
+        var profile = SetupProfile.FromMachine("pc", "", [], laptop, null, level);
         Assert.Equal(["maximum-performance"], profile.WindowsPresets);
-        Assert.Equal(["explorer.show-extensions"], profile.Windows); // the preset's own entries aren't listed again
+        // Its settings are listed too since the level's name moved to a field of its own (1.0.0 doesn't read it, D076); the apps it removes never are.
+        Assert.Contains("power.nvme-stay-active-ac", profile.Windows);
+        Assert.Equal([.. level.OperationIds.Where(id => catalog.ById(id)!.AppxSettings.Count == 0), "explorer.show-extensions"], profile.Windows);
 
         // One entry undone since: the outcome isn't in place any more, so the profile lists what is applied instead.
         var partly = laptop.Select(e => e.Operation.Id == "privacy.no-language-list" ? Eval(e.Operation, OperationState.NotApplied) : e).ToList();

@@ -25,7 +25,7 @@ Try-Do {
   Add-Line "   $name $($cv.DisplayVersion), build $($cv.CurrentBuild).$($cv.UBR), edition $($cv.EditionID), install type $($cv.InstallationType)"
   Add-Line "   OS architecture $($os.OSArchitecture); process is 64-bit: $([Environment]::Is64BitProcess); processor $($env:PROCESSOR_ARCHITECTURE) / $($env:PROCESSOR_ARCHITEW6432)"
   Add-Line "   UI language $((Get-UICulture).Name); system locale $((Get-WinSystemLocale).Name); RAM $([math]::Round($os.TotalVisibleMemorySize/1MB,1)) GB; free on system drive $([math]::Round((Get-PSDrive ($env:SystemDrive.TrimEnd(':'))).Free/1GB,1)) GB"
-  Add-Line ("   this build of Mesura needs Windows 10 1607 (build 14393) or later, 64-bit: " + $(if ([int]$cv.CurrentBuild -ge 14393 -and $os.OSArchitecture -match '64') { 'this PC qualifies' } else { 'THIS PC DOES NOT' }))
+  Add-Line ("   this build of Mesura needs Windows 10 22H2 (build 19045) or later, 64-bit: " + $(if ([int]$cv.CurrentBuild -ge 19045 -and $os.OSArchitecture -match '64') { 'this PC qualifies' } else { 'THIS PC DOES NOT' }))
 } 'OS read'
 
 Section 'Mesura files'

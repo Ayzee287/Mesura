@@ -119,7 +119,7 @@
 
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <Grid Margin="36,4,36,20">
-                <ItemsControl ItemsSource="{Binding View}" Focusable="False">
+                <ItemsControl ItemsSource="{Binding View}" Focusable="False" l:RowPeers.Refresh="True">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
                             <WrapPanel ItemWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=ItemsControl}, Converter={StaticResource CardColumns}}" />
@@ -147,13 +147,24 @@
                                         <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
                                             <!-- The state in one word. With a newer version on offer the word is "Update" and the pill is the button that does it. -->
                                             <Border Style="{StaticResource Pill}" Background="{Binding StateTone, Converter={StaticResource StateBackground}}" VerticalAlignment="Center" Margin="0,0,10,0"
-                                                    ToolTip="{Binding StateWhy}" Visibility="{Binding NoUpdate, Converter={StaticResource BoolToVisibility}}">
-                                                <TextBlock Text="{Binding StateText}" Style="{StaticResource PillText}" Foreground="{Binding StateTone, Converter={StaticResource StateBrush}}" />
+                                                    ToolTip="{Binding StateWhy}" Visibility="{Binding PlainState, Converter={StaticResource BoolToVisibility}}">
+                                                <!-- The reason is the pill's tooltip; HelpText gives it to keyboard and screen-reader users too (Validation Gate 1, S-01). -->
+                                                <TextBlock Text="{Binding StateText}" Style="{StaticResource PillText}" Foreground="{Binding StateTone, Converter={StaticResource StateBrush}}"
+                                                           AutomationProperties.HelpText="{Binding StateWhy}" />
                                             </Border>
                                             <Button Style="{StaticResource PillAction}" Margin="0,0,10,0" VerticalAlignment="Center"
                                                     Command="{Binding DataContext.UpdateApp, RelativeSource={RelativeSource AncestorType=ItemsControl}}" CommandParameter="{Binding}"
                                                     ToolTip="{Binding UpdateTip}" AutomationProperties.Name="{Binding UpdateAutomationName}"
                                                     Visibility="{Binding UpdateAvailable, Converter={StaticResource BoolToVisibility}}">
+                                                <Border Style="{StaticResource Pill}" Background="{Binding StateTone, Converter={StaticResource StateBackground}}">
+                                                    <TextBlock Text="{Binding StateText}" Style="{StaticResource PillText}" Foreground="{Binding StateTone, Converter={StaticResource StateBrush}}" />
+                                                </Border>
+                                            </Button>
+                                            <!-- An app the user installs: the pill opens its own page. -->
+                                            <Button Style="{StaticResource PillAction}" Margin="0,0,10,0" VerticalAlignment="Center"
+                                                    Command="{Binding DataContext.OpenAppPage, RelativeSource={RelativeSource AncestorType=ItemsControl}}" CommandParameter="{Binding}"
+                                                    ToolTip="{Binding ByHandTip}" AutomationProperties.Name="{Binding ByHandAutomationName}" AutomationProperties.HelpText="{Binding ByHandTip}"
+                                                    Visibility="{Binding InstallsByHand, Converter={StaticResource BoolToVisibility}}">
                                                 <Border Style="{StaticResource Pill}" Background="{Binding StateTone, Converter={StaticResource StateBackground}}">
                                                     <TextBlock Text="{Binding StateText}" Style="{StaticResource PillText}" Foreground="{Binding StateTone, Converter={StaticResource StateBrush}}" />
                                                 </Border>

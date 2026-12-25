@@ -7,7 +7,8 @@ Mesura: set up Windows and restore your environment
    (check the zip's SHA-256 against SHA256SUMS.txt first, then "More info" > "Run anyway"). From an all-users install it asks Windows for administrator
    rights as it starts, so changes to the whole PC work (you can decline, or change the question in Settings); a folder you copied yourself, or a per-user install,
    does not ask, and the window says which changes are skipped. Nothing changes until you confirm an Apply, Install, Undo or
-   profile run; each is recorded in Activity, where Windows changes and app settings can be undone.
+   profile run; each is recorded in Activity, where Windows changes and app settings can be undone
+   (a removed app comes back only if Windows still has its copy).
 
 3. Home is the start page; Optimization is where you choose Mesura Reference or Maximum performance, look at the plan for this PC, then Apply (a window shows everything first).
    Entries that do not apply to this PC (no Radeon, no matching network adapter, no battery, Windows Home...) are listed under "not on this PC" with the reason and are never written.
@@ -28,16 +29,16 @@ The window, the tray and the command line share one history and, if you edit the
 
 Advanced settings (All settings, "Security protections off" and "Less in the background"): memory integrity, virtualization-based
 security, the Spectre and Meltdown mitigations, the hypervisor, SmartScreen and the download mark, and some background and cloud functions can be switched off
-one by one. No profile applies any of them. Each shows what it costs (anti-cheat may refuse to start, protection against malware is lower, Hyper-V and WSL stop working,
+one by one. Neither level applies any of them (Maximum performance offers SmartScreen off and the telemetry service off, unticked). Each shows what it costs (anti-cheat may refuse to start, protection against malware is lower, Hyper-V and WSL stop working,
 OneDrive stops syncing); none promises a faster PC. Every change is recorded in Activity and can be undone; those that need a restart say so.
 
 If Mesura doesn't start: double-click "Diagnose Mesura.cmd" in this folder. It reads (and changes nothing), then writes
 Mesura-diagnostics-<time>.txt to the Desktop; send that file to whoever gave you Mesura. Mesura also keeps a short log of each
 start in %LOCALAPPDATA%\Mesura\logs\mesura-startup.log. Keep the whole folder together: Mesura.exe needs the .dll files
-beside it. Windows 10 1607 or later, 64-bit, is required.
+beside it. Windows 10 22H2 (build 19045) or later, or Windows 11, 64-bit, is required (Windows 10 is not tested for each release).
 
-Before you rely on it: little of this has run on real PCs (README.md, "Limits you should know about"): of the network
-presets only the Intel Wi-Fi one has been written on a real adapter, no profile was applied as a whole on a real PC, and the advanced settings and the other 14 network
+Before you rely on it: little of this has run on real PCs (README.md, "Limits you should know about"): the Killer
+Ethernet and Realtek Wi-Fi presets have not been written on a real adapter, what the two levels gained since version 0.6 has not been applied as a whole on a real PC, and the advanced settings and the other 14 network
 adapter settings were checked in Windows Sandbox only. Read the plan Optimization shows before you apply it, and use Activity to undo.
 
 Licence: MIT (LICENSE). Third-party notices: THIRD-PARTY-NOTICES.md. What changed: CHANGELOG.md.

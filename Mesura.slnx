@@ -8,6 +8,7 @@
     <Project Path="src/Mesura.Updating/Mesura.Updating.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Mesura.App.Tests/Mesura.App.Tests.csproj" />
     <Project Path="tests/Mesura.Core.Tests/Mesura.Core.Tests.csproj" />
     <Project Path="tests/Mesura.Platform.Tests/Mesura.Platform.Tests.csproj" />
     <Project Path="tests/Mesura.Setup.Tests/Mesura.Setup.Tests.csproj" />

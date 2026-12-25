@@ -141,10 +141,7 @@ internal static class NetworkCli
     private static (string Id, string Path) Save(SetupStore store, IReadOnlyList<AdapterReading> adapters, string words)
     {
         var now = DateTimeOffset.UtcNow;
-        var clean = new string([.. words.Select(c => char.IsLetterOrDigit(c) ? c : '-')]).Trim('-');
-        var id = $"{now:yyyyMMdd'T'HHmmss'Z'}-{(clean.Length == 0 ? "snapshot" : clean)}";
-        var path = store.WriteNetworkSnapshot(id, NetworkSnapshot.From(adapters, now, words).ToJson());
-        return (id, path);
+        return store.SaveNetworkSnapshot(now, words, NetworkSnapshot.From(adapters, now, words).ToJson());
     }
 
     private static int Snapshots()

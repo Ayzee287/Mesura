@@ -153,6 +153,35 @@ public sealed class WingetRunner : IWingetRunner
         return new WingetRunResult(run.Launched, run.ExitCode, "", run.Refusal);
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// Reads only the elevation flag of a token: Mesura's own (a direct launch) or the desktop shell's, which <see cref="ShellUser.Open"/> takes only when the shell runs
+    /// as the signed-in user. Nothing is started. Product quality MQ-03: the class used to assume the shell runs unelevated; with User Account Control off, or as the
+    /// built-in Administrator unfiltered, it doesn't, and an installer that refuses administrator rights then fails with <c>0x8A150056</c>.
+    /// </remarks>
+    public bool? InstallerSeesAdministrator(AppPackage package)
+    {
+        ArgumentNullException.ThrowIfNull(package);
+        if (_user is null)
+        {
+            return Environment.IsPrivilegedProcess;
+        }
+
+        var (launch, _) = WingetContext.Decide(_user.Resolved, _sameUser, _elevated, package.Context, signedInUserReachable: _elevated);
+        if (launch == WingetLaunch.Direct)
+        {
+            return Environment.IsPrivilegedProcess;
+        }
+
+        if (launch == WingetLaunch.Refused)
+        {
+            return null;
+        }
+
+        using var shell = ShellUser.Open(_user.Sid);
+        return shell?.Elevated;
+    }
+
     private sealed record RunResult(bool Launched, int ExitCode, string Stdout, string Refusal = "");
 
     private RunResult Run(IReadOnlyList<string> arguments, AppRunContext context, Action<string>? onLine, TimeSpan timeout, CancellationToken cancellationToken)
@@ -380,6 +409,7 @@ public sealed class WingetRunner : IWingetRunner
         private const int StartfUseShowWindow = 0x00000001;
 
         private const uint WaitTimeout = 0x00000102;
+        private const int TokenElevationClass = 20;
         private static readonly Guid LocalAppDataFolder = new("F1B32785-6FBA-4FCF-9D55-7B8E7F157091");
 
         private readonly IntPtr _token;
@@ -391,6 +421,9 @@ public sealed class WingetRunner : IWingetRunner
         }
 
         public string ExecutablePath { get; }
+
+        /// <summary>Whether the shell's token is elevated (TokenElevation); <c>null</c> when Windows doesn't say.</summary>
+        public bool? Elevated => GetTokenInformation(_token, TokenElevationClass, out var elevation, sizeof(int), out _) ? elevation != 0 : null;
 
         /// <summary>The shell's token, when the shell runs and its user is <paramref name="sid"/>; otherwise <c>null</c>.</summary>
         public static ShellUser? Open(string? sid)
@@ -671,6 +704,9 @@ public sealed class WingetRunner : IWingetRunner
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr handle);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool GetTokenInformation(IntPtr token, int informationClass, out int information, int length, out int returnLength);
 
         [DllImport("shell32.dll")]
         private static extern int SHGetKnownFolderPath([MarshalAs(UnmanagedType.LPStruct)] Guid id, uint flags, IntPtr token, out IntPtr path);

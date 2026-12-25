@@ -102,4 +102,30 @@ public sealed class RunJournalTests
 
         Assert.DoesNotContain('\n', line);
     }
+
+    [Theory]
+    [InlineData("20261225T090000Z-setup-interrupted", "20261225T090000Z-setup")]
+    [InlineData("20261225T090000Z-setup-interrupted-2", "20261225T090000Z-setup")]
+    [InlineData("20261225T090000Z-setup-2-interrupted-12", "20261225T090000Z-setup-2")]
+    [InlineData("20261225T090000Z-setup", null)]
+    [InlineData("20261225T090000Z-setup-interrupted-x", null)]
+    [InlineData("-interrupted", null)]
+    public void A_rebuilt_records_id_names_the_run_it_came_from(string id, string? run)
+    {
+        Assert.Equal(run, RunJournal.RecoveredFrom(id));
+        Assert.Equal(run is not null, run is not null && new[] { 1, 2, 12 }.Any(n => RunJournal.RecoveredId(run, n) == id));
+    }
+
+    /// <summary>A setup's record from an earlier sitting can hold the very same change, undone since and made again: only a record that ended after the journal began already has it.</summary>
+    [Fact]
+    public void A_change_made_again_after_the_record_ended_is_recovered()
+    {
+        var change = Reg("A", "0", "1");
+        var parsed = RunJournal.Parse(Journal("setup", ("op.a", change)))!;
+        SetupRun Existing(string finished) => SetupRun.Create(parsed.Header.RunId, "setup", null, "2026-11-25T11:00:00.0000000Z", finished, [], [],
+            [new WindowsOpOutcome("op.a", "A", WindowsOpStatus.Applied, "", Activation.Immediate, [change])]);
+
+        Assert.Equal([change], RunJournal.Recover(parsed, _ => ChangeState.InPlace, Existing("2026-11-25T11:30:00.0000000Z"), "2026-11-25T13:00:00.0000000Z", out _)!.WindowsSteps.Single().Changes);
+        Assert.Null(RunJournal.Recover(parsed, _ => ChangeState.InPlace, Existing("2026-11-25T12:01:00.0000000Z"), "2026-11-25T13:00:00.0000000Z", out _));
+    }
 }

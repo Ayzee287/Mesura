@@ -8,6 +8,7 @@
 # docs/updates.md "Publishing a Preview release"); before that it reports that nothing is published, which is the true state, not a failure of the build.
 # Checks: the manifest and its signature download; the signature verifies against the public key compiled into the app; the channel, expiry and
 # version are as expected; every package URL is https; every package downloads and matches the signed size and SHA-256.
+# Then both manifests as a pair (mesura-release check): both published, the preview names the newest release, one version one package, 90 days to expiry.
 param(
   [ValidateSet('stable', 'preview')][string]$Channel = 'preview',
   [string]$Base = '',
@@ -40,14 +41,13 @@ try {
     throw 'stop'
   }
   Check '[published] the manifest and its signature download' $true
-  # The app's trusted public key(s), as compiled into UpdateKeys.cs.
-  $keys = [regex]::Matches((Get-Content -Raw (Join-Path $repo 'src\Mesura.Core\Update\UpdateKeys.cs')), '"(MFkw[A-Za-z0-9+/=]+)"') | ForEach-Object { $_.Groups[1].Value }
-  $valid = $false
-  foreach ($k in $keys) {
-    dotnet run --project (Join-Path $repo 'tools\Mesura.ReleaseTool') -c Release -- verify --manifest $manifestFile --sig $sigFile --pub $k *> $null
-    if ($LASTEXITCODE -eq 0) { $valid = $true; break }
-  }
-  Check '[published] the signature verifies against a key the app trusts' $valid
+  # The production keys compiled into UpdateKeys.Production, never the TEST key of the end-to-end runs (D-105): `verify` without --pub checks exactly that and
+  # names a test signature (a regex over UpdateKeys.cs would also pick up the test key, which is why it is not used).
+  $ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1 turns a native program's stderr into errors; the exit code is what counts
+  $verifyOut = dotnet run --project (Join-Path $repo 'tools\Mesura.ReleaseTool') -c Release -- verify --manifest $manifestFile --sig $sigFile 2>&1 | ForEach-Object { "$_" }
+  $valid = $LASTEXITCODE -eq 0
+  $ErrorActionPreference = 'Stop'
+  Check '[published] the signature verifies against a production key the app trusts (not the test key)' $valid "$(@($verifyOut) -join ' ')"
   $m = Get-Content -Raw $manifestFile | ConvertFrom-Json
   Check "[published] the channel is $Channel" ($m.channel -eq $Channel) "$($m.channel)"
   Check '[published] the manifest has not expired' ([DateTimeOffset]::Parse($m.expiresUtc) -gt [DateTimeOffset]::UtcNow) "expires $($m.expiresUtc)"
@@ -68,5 +68,31 @@ try {
 }
 catch { if ($_.Exception.Message -ne 'stop') { Check '[published] the check itself ran' $false $_.Exception.Message } }
 finally { Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue }
+
+# Product quality, Phase 3 (MQ-21): the two manifests as a pair. Copies on Preview from 0.4 to 1.0.0 read only update-preview.json, so it must be published
+# and name the newest release of either channel; one version has one package; both have 90 days before they expire (docs/updates.md, rules R1-R6).
+$pairWork = Join-Path ([IO.Path]::GetTempPath()) ('mesura-pair-' + [Guid]::NewGuid().ToString('N').Substring(0, 6))
+New-Item -ItemType Directory $pairWork | Out-Null
+try {
+  $pairArgs = @('check')
+  foreach ($c in 'stable', 'preview') {
+    if ($Base) { $u = ($Base.TrimEnd('/')) + "/update-$c.json" }
+    elseif ($c -eq 'preview') { $u = "$default/download/preview/update-$c.json" }
+    else { $u = "$default/latest/download/update-$c.json" }
+    $f = Join-Path $pairWork "update-$c.json"
+    try { Invoke-WebRequest -Uri $u -OutFile $f -UseBasicParsing -TimeoutSec 30; $pairArgs += @("--$c", $f) }
+    catch { Write-Host "      update-$c.json could not be downloaded from $u" }
+    # Its signature beside it, so `check` also proves a production key signed it, not the test key (D-105).
+    if (Test-Path $f) { try { Invoke-WebRequest -Uri "$u.sig" -OutFile "$f.sig" -UseBasicParsing -TimeoutSec 30 } catch { Write-Host "      update-$c.json.sig could not be downloaded from $u.sig" } }
+  }
+  # Windows PowerShell 5.1 turns a native program's stderr into errors, which 'Stop' would throw on; the exit code is what counts here.
+  $ErrorActionPreference = 'Continue'
+  $out = dotnet run --project (Join-Path $repo 'tools\Mesura.ReleaseTool') -c Release -- @pairArgs 2>&1 | ForEach-Object { "$_" }
+  $ErrorActionPreference = 'Stop'
+  $out | ForEach-Object { Write-Host "      $_" }
+  Check '[pair] the publication rules hold for both manifests (R1-R6)' ($LASTEXITCODE -eq 0) "$(@($out | Where-Object { "$_" -like 'BROKEN*' }).Count) broken"
+}
+catch { Check '[pair] the pair check itself ran' $false $_.Exception.Message }
+finally { Remove-Item -Recurse -Force $pairWork -ErrorAction SilentlyContinue }
 Write-Host "`n$(@($results | Where-Object { $_ -like 'PASS*' }).Count) passed, $(@($results | Where-Object { $_ -like 'FAIL*' }).Count) failed."
 if ($failed) { exit 1 }

@@ -41,6 +41,12 @@ public interface IWingetRunner
     /// reason) unless Mesura runs as administrator: an uninstaller run without it fails or silently does nothing.
     /// </summary>
     WingetRunResult Uninstall(AppPackage package, Action<string>? onOutput, CancellationToken cancellationToken) => WingetRunResult.NotLaunched;
+
+    /// <summary>
+    /// Whether the installer for this package would run with an administrator token: the token of the process winget would be started with (Mesura's own, or the
+    /// signed-in user's from the desktop shell). <c>null</c> when that can't be told (winget would be refused, or the shell's token couldn't be read). Product quality MQ-03.
+    /// </summary>
+    bool? InstallerSeesAdministrator(AppPackage package) => null;
 }
 
 /// <summary>
@@ -73,6 +79,26 @@ public sealed class AppInstallService
     /// the app shows that reason instead of "winget isn't available"; empty otherwise.
     /// </summary>
     public string WingetRefusal => _winget.Refusal;
+
+    /// <summary>The marker in an install's detail when <see cref="BlockedHere"/> stopped it (the window words it from this; the record keeps the English sentence).</summary>
+    public const string ElevatedEverywhere = "(administrator token for every program here)";
+
+    /// <summary>
+    /// Product quality MQ-03: the package's installer refuses administrator rights (<see cref="AppPackage.ElevationProhibited"/>) and on this PC it would get them
+    /// anyway, because the user's own programs run with an administrator token (User Account Control off, or the built-in Administrator unfiltered). winget would
+    /// refuse it with <c>0x8A150056</c>; Mesura says so before anything is started. Unknown counts as not blocked: winget's own answer then stands.
+    /// </summary>
+    public bool BlockedHere(AppPackage package)
+    {
+        ArgumentNullException.ThrowIfNull(package);
+        return package.ElevationProhibited && package.Source != AppSource.Manual && _winget.InstallerSeesAdministrator(package) == true;
+    }
+
+    /// <summary>Why <see cref="BlockedHere"/> stops a package, in English (the record and the command line; the window words it from <see cref="ElevatedEverywhere"/>).</summary>
+    public static string BlockedDetail(AppPackage package) =>
+        $"{package.Name}'s installer refuses to run with administrator rights (winget 0x8A150056), and on this PC the programs you start run with them "
+        + $"(User Account Control is off, or this is the built-in Administrator account) {ElevatedEverywhere}. Nothing was started. Install it from the vendor's site, "
+        + "or turn User Account Control on and sign in again.";
 
     /// <summary>Whether this package's state can be read: by winget, or by its own detector.</summary>
     public bool CanDetect(AppPackage package)
@@ -270,7 +296,8 @@ public sealed class AppInstallService
             {
                 InstallState.Installed => Outcome(InstallStatus.Failed,
                     $"winget finished without an error, but {package.Name} is still installed; close it and try again, or remove it in Windows' Settings. ({WingetOutput.FormatExitCode(run.ExitCode)})"),
-                InstallState.Unknown => Outcome(status, $"{detail} Whether it is gone could not be re-checked."),
+                InstallState.Unknown => Outcome(InstallStatus.NotConfirmed,
+                    $"winget finished without an error ({WingetOutput.FormatExitCode(run.ExitCode)}), but whether {package.Name} is gone couldn't be checked, so the removal isn't confirmed."),
                 _ => Outcome(status, detail),
             };
         }
@@ -301,6 +328,11 @@ public sealed class AppInstallService
         if (!wingetAvailable)
         {
             return Outcome(InstallStatus.WingetUnavailable, _winget.Refusal is { Length: > 0 } refusal ? refusal : "winget (App Installer) is not available on this machine.");
+        }
+
+        if (BlockedHere(package))
+        {
+            return Outcome(InstallStatus.Blocked, BlockedDetail(package));
         }
 
         onProgress?.Invoke(package, $"Updating {package.Name} ({package.WingetId})");
@@ -339,8 +371,14 @@ public sealed class AppInstallService
             }
 
             var versions = before.InstalledVersion is { } from && before.AvailableVersion is { } to ? $" {from} to {to}" : "";
-            var unconfirmed = after.State == UpdateState.Unknown ? " Whether it took could not be re-checked." : "";
-            return Outcome(status, (status == InstallStatus.Succeeded ? $"Updated{versions}." : $"{detail}{versions}") + unconfirmed);
+            if (after.State == UpdateState.Unknown)
+            {
+                // Product quality Phase 1 (MQ-05): an update that can't be read back is not reported as done.
+                return Outcome(InstallStatus.NotConfirmed,
+                    $"winget finished without an error ({WingetOutput.FormatExitCode(run.ExitCode)}), but whether {package.Name} was updated{versions} couldn't be checked, so the update isn't confirmed.");
+            }
+
+            return Outcome(status, status == InstallStatus.Succeeded ? $"Updated{versions}." : $"{detail}{versions}");
         }
         catch (OperationCanceledException)
         {
@@ -376,6 +414,75 @@ public sealed class AppInstallService
         return outcomes;
     }
 
+    /// <summary>
+    /// The waits before the app is looked for again when winget reported success but the app isn't found yet (installers that hand off to a background process,
+    /// or register a moment after they exit). Tests set none.
+    /// </summary>
+    public IReadOnlyList<TimeSpan> RecheckDelays { get; set; } = [TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(7)];
+
+    /// <summary>
+    /// After winget reported an install as done, looks for the app the way the Apps page does: its own detector, or <c>winget list --exact --id</c> (the exact
+    /// package id, which winget correlates with Windows' list of installed programs for both the machine and the signed-in user, and with packaged apps; never a
+    /// name match). Found: the install is done. Not found after the waits, or not checkable: <see cref="InstallStatus.NotConfirmed"/>, never "installed"
+    /// (product quality, Phase 1, MQ-05).
+    /// </summary>
+    private InstallOutcome ConfirmInstalled(AppPackage package, InstallStatus status, string detail, int exitCode, CancellationToken cancellationToken)
+    {
+        InstallOutcome Outcome(InstallStatus s, string d) => new(package.Id, package.WingetId, s, d);
+        var code = WingetOutput.FormatExitCode(exitCode);
+        var restart = status == InstallStatus.SucceededRebootRequired ? " winget says Windows must restart to finish it." : "";
+        if (!CanDetect(package))
+        {
+            return Outcome(InstallStatus.NotConfirmed,
+                $"winget finished without an error ({code}), but Mesura has no way to see whether {package.Name} is installed, so the install isn't confirmed.{restart}");
+        }
+
+        var state = InstallState.Unknown;
+        var why = "";
+        for (var attempt = 0; ; attempt++)
+        {
+            (state, why) = LookFor(package);
+            if (state == InstallState.Installed || attempt >= RecheckDelays.Count || cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+
+            if (cancellationToken.WaitHandle.WaitOne(RecheckDelays[attempt]))
+            {
+                break; // cancelled while waiting: what is known now is reported
+            }
+        }
+
+        return state switch
+        {
+            InstallState.Installed => Outcome(status, status == InstallStatus.Succeeded ? "Installed; found installed afterwards." : $"{detail} Found installed afterwards."),
+            InstallState.NotInstalled => Outcome(InstallStatus.NotConfirmed,
+                $"winget finished without an error ({code}), but {package.Name} isn't found installed afterwards. Some installers finish in the background: look at Apps again in a minute.{restart}"),
+            _ => Outcome(InstallStatus.NotConfirmed,
+                $"winget finished without an error ({code}), but whether {package.Name} is installed couldn't be checked{(why.Length > 0 ? $" ({why})" : "")}.{restart}"),
+        };
+    }
+
+    /// <summary>The app's state now, read as <see cref="BuildPlan"/> reads it, with why it couldn't be read.</summary>
+    private (InstallState State, string Why) LookFor(AppPackage package)
+    {
+        try
+        {
+            if (HasDetector(package))
+            {
+                var found = Detect(package);
+                return (found.State, found.Technical);
+            }
+
+            var (state, _, technical) = WingetOutput.Diagnose(_winget.List(package), package.WingetId);
+            return (state, technical);
+        }
+        catch (Exception e) when (e is IOException or InvalidOperationException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            return (InstallState.Unknown, e.Message);
+        }
+    }
+
     private InstallOutcome InstallOne(
         AppPlanItem item,
         bool skipInstalled,
@@ -393,7 +500,12 @@ public sealed class AppInstallService
 
         if (package.Source == AppSource.Manual)
         {
-            return Outcome(InstallStatus.Manual, $"Install by hand from {package.Url}");
+            if (skipInstalled && item.State == InstallState.Installed)
+            {
+                return Outcome(InstallStatus.AlreadyInstalled, "Already installed; skipped."); // its own detector found it: nothing is left to the user
+            }
+
+            return Outcome(InstallStatus.Manual, package.Withdrawn.Length > 0 ? package.Withdrawn : $"Install by hand from {package.Url}");
         }
 
         if (cancellationToken.IsCancellationRequested)
@@ -409,6 +521,11 @@ public sealed class AppInstallService
         if (!wingetAvailable)
         {
             return Outcome(InstallStatus.WingetUnavailable, _winget.Refusal is { Length: > 0 } refusal ? refusal : "winget (App Installer) is not available on this machine.");
+        }
+
+        if (BlockedHere(package))
+        {
+            return Outcome(InstallStatus.Blocked, BlockedDetail(package));
         }
 
         onProgress?.Invoke(package, $"Installing {package.Name} ({package.WingetId})");
@@ -433,7 +550,9 @@ public sealed class AppInstallService
             }
 
             var (status, detail) = WingetOutput.DescribeInstall(run.ExitCode);
-            return Outcome(status, detail);
+            return status is InstallStatus.Succeeded or InstallStatus.SucceededRebootRequired
+                ? ConfirmInstalled(package, status, detail, run.ExitCode, cancellationToken)
+                : Outcome(status, detail);
         }
         catch (OperationCanceledException)
         {

@@ -1,0 +1,13 @@
+{
+  "kind": "Mesura.SetupProfile",
+  "schemaVersion": 1,
+  "name": "my-pc",
+  "description": "Saved from a PC by Mesura on 2026-12-24.",
+  "windowsPresets": [
+    "maximum-performance"
+  ],
+  "savedWith": "1.1.0-preview.1",
+  "removedApps": [
+    "Microsoft.MicrosoftSolitaireCollection"
+  ]
+}

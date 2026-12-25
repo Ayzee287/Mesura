@@ -110,20 +110,30 @@ public static class UpdateCli
         var installed = VersionOfThisBuild();
         using var client = new UpdateClient();
         var result = client.CheckAsync(new UpdateRequest(installed, channel, new UpdateState(), UpdateKeys.Trusted, "x64", o.GetValueOrDefault("base"), InstallRegistration.Read()?.Language)).GetAwaiter().GetResult();
+        // Product quality, Phase 3: a Preview check reads the Stable and the Preview manifests; what one of them said while the other answered is shown too.
+        foreach (var note in result.Notes ?? [])
+        {
+            Console.Error.WriteLine($"  {note}");
+        }
+
         if (!result.Reached || result.Check is null)
         {
-            Console.Error.WriteLine($"The update server couldn't be used ({result.Failure}: {result.Detail}). The installed version {installed} keeps working.");
+            Console.Error.WriteLine(result.Failure == UpdateFailure.Rejected && result.Detail == "expired"
+                ? $"The update information is out of date (its manifest expired). The installed version {installed} keeps working."
+                : $"The update server couldn't be used ({result.Failure}: {result.Detail}). The installed version {installed} keeps working.");
             return 1;
         }
 
         if (result.Check.Outcome == UpdateOutcome.UpToDate)
         {
-            Console.WriteLine($"Mesura {installed} is up to date on the {channel} channel.");
+            Console.WriteLine(!UpdateChannels.IsPreview(channel) && AppVersion.TryParse(installed) is { IsPrerelease: true }
+                ? $"Mesura {installed} is a preview, newer than the latest Stable release; the Stable channel offers the next finished release."
+                : $"Mesura {installed} is up to date on the {channel} channel.");
             return 0;
         }
 
         var manifest = result.Check.Manifest!;
-        Console.WriteLine($"Mesura {manifest.Version} is available on the {channel} channel (this is {installed}); {result.Check.Package!.Size / 1_000_000} MB.");
+        Console.WriteLine($"Mesura {manifest.Version} ({result.Feed ?? channel} release) is available on the {channel} channel (this is {installed}); {result.Check.Package!.Size / 1_000_000} MB.");
         Console.WriteLine(manifest.NotesFor("en"));
         return 10;
     }

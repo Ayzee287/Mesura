@@ -1,4 +1,4 @@
-# Mesura 0.6 pre-release check: collects what the developer cannot see from outside, in one zip on your Desktop. READ ONLY: it changes no setting, installs nothing, imports no profile, and
+# Mesura check of a real PC: collects what the developer cannot see from outside, in one zip on your Desktop. READ ONLY: it changes no setting, installs nothing, imports no profile, and
 # sends nothing anywhere (you send the zip yourself). Run it from an ELEVATED PowerShell (right-click > Run as administrator): one of the checks is how Mesura behaves when it is elevated.
 #
 #   powershell -ExecutionPolicy Bypass -File Collect-MesuraStableCheck.ps1 [-Cli <path to mesura.exe>]
@@ -24,7 +24,7 @@ function Hide([string]$text) { if ($null -eq $text) { return '' }; $text.Replace
 function Try-Run([scriptblock]$block) { try { (& $block 2>&1 | ForEach-Object { "$_" }) -join "`r`n" } catch { "failed: $($_.Exception.Message)" } }
 
 $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-Say "Mesura 0.6 check, collected $(Get-Date -Format s)"
+Say "Mesura check, collected $(Get-Date -Format s)"
 
 Section '1. Windows'
 $os = Get-CimInstance Win32_OperatingSystem

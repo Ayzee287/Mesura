@@ -114,17 +114,20 @@ public partial class App : Application
 
         StartupLog.Note("stage: this is the one instance");
         // One administrator prompt when the window opens; the elevated instance takes over and this one leaves.
-        var preferences = AppSettings.Load(new Mesura.Setup.Windows.SetupStore());
-        StartupLog.Note("stage: preferences read");
-        Loc.Instance.Use(PreviewLanguage() ?? preferences.Language ?? Loc.DefaultLanguage());
+        var store = new Mesura.Setup.Windows.SetupStore();
+        var preferences = PreferencesFile.Open(store);
+        StartupLog.Note(preferences.State == PreferencesState.Loaded ? "stage: preferences read" : $"stage: preferences not read ({preferences.State}): {preferences.Problem}");
+        Loc.Instance.Use(PreviewLanguage() ?? preferences.Values.Language ?? Loc.DefaultLanguage());
         if (ShellLauncher.ElevationBlockedReason is { } exposed)
         {
             StartupLog.Note($"administrator mode is not offered from this folder: {exposed}");
         }
 
+        // The question about administrator rights comes before the main window: with WPF's default mode its closing, as the last window there is, would end Mesura.
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
         var startupAction = StartupChoice.Decide(preferences, IsElevated(), relaunched, Has(NoElevateArgument), trayStart: Has("--tray"));
         StartupLog.Note($"stage: administrator rights at start: {startupAction} (elevated now: {IsElevated()})");
-        if (StartupChoice.WantsAdministrator(startupAction, preferences, new Mesura.Setup.Windows.SetupStore()))
+        if (StartupChoice.WantsAdministrator(startupAction, preferences))
         {
             _elevationAsked = true;
             if (ShellLauncher.RelaunchElevated(e.Args) is null)
@@ -149,7 +152,7 @@ public partial class App : Application
 
         try
         {
-            _services = Services.Create();
+            _services = Services.Create(preferences, store);
             StartupLog.Note("stage: services created");
         }
         catch (Exception ex)
@@ -162,8 +165,12 @@ public partial class App : Application
 
         if (Has("--tray"))
         {
-            ShutdownMode = ShutdownMode.OnExplicitShutdown; // the window closing must not quit the tray
             _tray = new TrayIcon(_services, ShowWindow, () => RequestExit(asked: true));
+        }
+
+        if (_tray is null)
+        {
+            ShutdownMode = ShutdownMode.OnLastWindowClose; // from here the window closing quits; with the tray it must not
         }
 
         if (_tray is null || relaunched)
@@ -405,8 +412,8 @@ public partial class App : Application
             if (_tray is not null && !_elevationAsked && !_services.Changing && !IsElevated())
             {
                 _elevationAsked = true;
-                var action = StartupChoice.Decide(_services.Settings, alreadyElevated: false, relaunched: false, noElevateArgument: false, trayStart: false);
-                if (StartupChoice.WantsAdministrator(action, _services.Settings, _services.Store) && ShellLauncher.RelaunchElevated(["--tray"]) is null)
+                var action = StartupChoice.Decide(_services.Preferences, alreadyElevated: false, relaunched: false, noElevateArgument: false, trayStart: false);
+                if (StartupChoice.WantsAdministrator(action, _services.Preferences) && ShellLauncher.RelaunchElevated(["--tray"]) is null)
                 {
                     Shutdown(); // the elevated instance shows the window and keeps the tray
                     return;
